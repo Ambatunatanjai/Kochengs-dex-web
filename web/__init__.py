@@ -17,6 +17,32 @@ from .extensions import limiter
 from .github import USER_AGENT  # noqa: F401 - memastikan modul dependensi dimuat
 
 
+def build_fingerprint(root: Path) -> str:
+    """Sidik jari isi kode aplikasi (12 hex pertama SHA-256).
+
+    Berubah setiap deploy yang mengubah kode Python/template/aset, sehingga
+    status rilis yang benar-benar berjalan dapat diverifikasi dari
+    `/healthz` tanpa menebak versi dari perilaku UI.
+    """
+    digest = hashlib.sha256()
+    candidates: list[Path] = []
+    for pattern in (
+        "config.py",
+        "app.py",
+        "wsgi.py",
+        "web/**/*.py",
+        "static/css/style.css",
+        "static/js/*.js",
+        "templates/**/*.html",
+    ):
+        candidates.extend(sorted(root.glob(pattern)))
+    for path in candidates:
+        if path.is_file():
+            digest.update(path.relative_to(root).as_posix().encode("utf-8"))
+            digest.update(path.read_bytes())
+    return digest.hexdigest()[:12]
+
+
 def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
     app = Flask(__name__, template_folder="../templates", static_folder="../static")
     app.config.from_object(config_object)
@@ -37,6 +63,7 @@ def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
 
     app.json.sort_keys = False
     app.json.ensure_ascii = False
+    app.config["BUILD_FINGERPRINT"] = build_fingerprint(Path(app.root_path).parent)
     app.config.setdefault("SESSION_COOKIE_NAME", "kochengsdex_session")
 
     if app.config.get("TRUST_PROXY"):
@@ -93,6 +120,7 @@ def _register_context(app: Flask) -> None:
         return {
             "current_user": g.get("user"),
             "asset_version": asset_version,
+            "build_version": app.config.get("BUILD_FINGERPRINT", ""),
             "app_name": app.config.get("APP_NAME", "Kochengsdex"),
             "app_tagline": app.config.get("APP_TAGLINE", "RDP Control Panel"),
             "support_url": app.config.get("SUPPORT_URL", ""),

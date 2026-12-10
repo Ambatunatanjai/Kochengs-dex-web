@@ -19,6 +19,10 @@
       <span class="status-dot"></span>
       <span data-status-label>{{ session.status_label if session else 'Belum ada sesi' }}</span>
     </span>
+    <span class="last-updated" data-last-updated>Belum diperbarui</span>
+    <button class="icon-btn" type="button" data-refresh-status title="Perbarui sekarang" aria-label="Perbarui status sekarang">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+    </button>
     <a class="btn btn-ghost" href="{{ url_for('dashboard.monitor') }}">
       <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
       Live monitor

@@ -1296,7 +1296,10 @@ def status_payload(user) -> dict[str, Any]:
     user_id = int(user["id"])
     # Sesi provisioning yang thread-nya mati (restart proses/timeout)
     # ditandai gagal di sini agar UI tidak menampilkan status macet.
-    _prepare_stale_sessions(user_id)
+    try:
+        _prepare_stale_sessions(user_id)
+    except Exception:
+        current_app.logger.exception("Pembersihan sesi provisioning macet gagal")
     config = public_config(user_id)
     session_row = latest_session_row(user_id)
     if session_row and session_row["run_id"]:
@@ -1636,9 +1639,17 @@ def get_logs(user) -> dict[str, Any]:
         if cached and now - cached[0] < int(current_app.config["LOG_CACHE_SECONDS"]):
             return cached[1]
 
-    client = client_for_user(user_id, timeout=15)
     try:
+        client = client_for_user(user_id, timeout=15)
         archive = client.download_run_logs(full_name, run_id)
+    except EncryptionError:
+        return {
+            "ok": True,
+            "available": False,
+            "lines": [],
+            "phase": row["phase"],
+            "message": "Kredensial GitHub tidak dapat dibuka. Login ulang atau simpan token baru di Settings.",
+        }
     except GitHubError as exc:
         payload = None
         if exc.status in (404, 410):

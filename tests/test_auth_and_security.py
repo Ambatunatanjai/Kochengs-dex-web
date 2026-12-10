@@ -22,9 +22,14 @@ def test_login_page_and_headers(client):
 
 
 def test_health_endpoint(client):
+    import re
+
     response = client.get("/healthz")
     assert response.status_code == 200
-    assert response.get_json() == {"status": "ok"}
+    payload = response.get_json()
+    assert payload["status"] == "ok"
+    # Sidik jari build membuktikan kode yang berjalan di server.
+    assert re.fullmatch(r"[0-9a-f]{12}", payload["build"])
 
 
 def test_dashboard_requires_login(client):
@@ -189,6 +194,22 @@ def test_static_assets_are_versioned(client):
     body = client.get("/login").get_data(as_text=True)
     assert re.search(r"css/style\.css\?v=[0-9a-f]{12}", body)
     assert re.search(r"js/app\.js\?v=[0-9a-f]{12}", body)
+
+
+def test_build_fingerprint_changes_with_code_content(tmp_path):
+    from web import build_fingerprint
+
+    root = tmp_path
+    (root / "web").mkdir()
+    (root / "web" / "a.py").write_text("x = 1\n", encoding="utf-8")
+    (root / "config.py").write_text("# cfg\n", encoding="utf-8")
+
+    first = build_fingerprint(root)
+    assert len(first) == 12
+    assert build_fingerprint(root) == first
+
+    (root / "web" / "a.py").write_text("x = 2\n", encoding="utf-8")
+    assert build_fingerprint(root) != first
 
 
 def test_status_payload_never_contains_secrets(app, client, fake_github):

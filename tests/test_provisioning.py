@@ -486,3 +486,38 @@ def test_logs_fall_back_to_live_steps_while_run_in_progress(app, client, fake_gi
     text = "\n".join(payload["lines"])
     assert "Job" in text
     assert "Start the Kochengsdex desktop" in text
+
+
+def test_logs_with_undecryptable_github_credential_return_payload_not_500(app, client, fake_github, monkeypatch):
+    """Kredensial yang tidak dapat dibuka membuat log menjawab payload
+    tidak-tersedia yang jelas, bukan HTTP 500 yang membekukan panel."""
+    from cryptography.fernet import Fernet
+
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+
+    foreign = Fernet(Fernet.generate_key())
+    with app.app_context():
+        db.execute(
+            "UPDATE credentials SET ciphertext = ? WHERE user_id = ? AND kind = 'github_oauth'",
+            (foreign.encrypt(b"foreign-token").decode(), user_id),
+        )
+
+    # Fixture mengganti client_for_user dengan fake yang tidak pernah
+    # mendekripsi; kembalikan resolusi token asli agar jalur dekripsi
+    # produksi benar-benar teruji.
+    from web import rdp as rdp_module
+    from web.github import GitHubClient
+
+    def real_client_for_user(uid, timeout=None):
+        token, _source = rdp_module.resolve_github_token(uid)
+        return GitHubClient(token, timeout=timeout or 30)
+
+    monkeypatch.setattr("web.rdp.client_for_user", real_client_for_user)
+
+    response = client.get("/api/logs")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["available"] is False
+    assert "tidak dapat dibuka" in payload["message"]

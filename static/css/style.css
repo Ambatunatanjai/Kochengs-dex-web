@@ -374,6 +374,7 @@ code {
 .phase-item[data-state="error"] .phase-state { color: var(--danger); }
 
 .control-actions { display: flex; align-items: center; gap: 9px; flex-wrap: wrap; margin-top: auto; }
+.last-updated { color: var(--muted-2); font-size: 0.74rem; white-space: nowrap; }
 .inline-hint { color: var(--muted-2); font-size: 0.77rem; margin: 12px 0 0; }
 
 .connection-hero { display: flex; align-items: center; gap: 10px; padding: 16px; border-radius: var(--radius-sm); border: 1px solid rgba(129, 140, 248, 0.22); background: linear-gradient(135deg, rgba(99, 102, 241, 0.1), rgba(56, 189, 248, 0.04)); margin-bottom: 16px; }

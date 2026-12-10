@@ -3,7 +3,7 @@
   "use strict";
 
   if (!window.KDS) return;
-  const { api, toast, confirmAction, formatDateTime, formatDuration, statusTone, setText, show } = window.KDS;
+  const { api, toast, confirmAction, formatDateTime, formatDuration, statusTone, setText, show, parseDate } = window.KDS;
 
   const root = document.querySelector("[data-dashboard]");
   if (!root) return;
@@ -110,6 +110,11 @@
 
   function renderStatus(data) {
     state.status = data;
+    const updatedAt = parseDate(data.server_time);
+    setText(
+      "[data-last-updated]",
+      `Diperbarui ${updatedAt ? updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}`
+    );
     const current = data.session;
     const tone = statusTone(current);
     const active = Boolean(current && current.active);
@@ -609,6 +614,11 @@
     document.querySelector("[data-copy-all]")?.addEventListener("click", copyAll);
     el.connPassword?.addEventListener("click", revealPassword);
     document.querySelector("[data-reveal-password]")?.addEventListener("click", revealPassword);
+
+    document.querySelector("[data-refresh-status]")?.addEventListener("click", () => {
+      loadStatus(false);
+      loadLogs(true);
+    });
 
     document.querySelector("[data-open-guide]")?.addEventListener("click", () => {
       el.guide?.showModal();
