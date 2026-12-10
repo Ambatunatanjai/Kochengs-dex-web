@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import os
+
 import pytest
 from conftest import login_client, save_config
 
@@ -255,3 +257,114 @@ def test_undecryptable_credentials_are_reported_specifically(app, client, fake_g
     response = client.post("/api/start", headers={"X-CSRF-Token": csrf})
     assert response.status_code == 400
     assert "tidak dapat dibuka" in response.get_json()["error"]
+
+
+def test_config_persists_across_app_restart(app, client, fake_github, monkeypatch):
+    """Test A: simpan -> aplikasi dibuat ulang (restart) dengan file DB yang
+    sama -> konfigurasi tetap utuh dan terbaca."""
+    from config import Config
+    from web import create_app
+
+    monkeypatch.setattr("web.rdp.validate_auth_key", validate_auth_key)
+    user_id, _csrf = login_client(app, client)
+    key = "tskey-auth-kPersist1234567890Ab"
+    assert save_config(client, tailscale_auth_key=key).status_code == 200
+
+    overrides = {
+        "TESTING": True,
+        "SECRET_KEY": app.config["SECRET_KEY"],
+        "ENCRYPTION_KEY": app.config["ENCRYPTION_KEY"],
+        "DATABASE_PATH": app.config["DATABASE_PATH"],
+        "PROVISION_ASYNC": False,
+        "RATELIMIT_ENABLED": False,
+        "GITHUB_CLIENT_ID": "test-client",
+        "GITHUB_CLIENT_SECRET": "test-secret",
+        "SESSION_COOKIE_SECURE": False,
+    }
+    app2 = create_app(Config, overrides)
+    client2 = app2.test_client()
+    login_client(app2, client2)
+
+    status = client2.get("/api/status").get_json()
+    assert status["config"]["ready_to_start"] is True
+    assert status["config"]["repo_full_name"] == "alice/kochengsdex-rdp"
+
+    with app2.app_context():
+        row = db.query_one("SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'", (user_id,))
+        assert decrypt_text(row["ciphertext"]) == key
+
+    body = client2.get("/settings").get_data(as_text=True)
+    assert 'value="kochengsdex-rdp"' in body
+    assert "Siap START" in body
+
+
+def test_database_path_resolution_anchors_relative_paths():
+    from config import _database_path
+
+    relative = _database_path("./database/kochengsdex.sqlite3")
+    assert os.path.isabs(relative)
+    assert relative.endswith(os.path.join("database", "kochengsdex.sqlite3"))
+    absolute = _database_path("/data/kochengsdex.sqlite3" if os.name != "nt" else r"C:\data\kochengsdex.sqlite3")
+    assert os.path.isabs(absolute)
+
+
+def test_tailscale_test_uses_stored_key(app, client, fake_github, monkeypatch):
+    """Test B: tombol Uji Tailscale dengan input kosong memakai key tersimpan
+    (didekripsi di backend) dan hasil berasal dari respons pemeriksaan nyata."""
+
+    class FakeResponse:
+        status_code = 200
+
+    monkeypatch.setattr("web.tailscale.requests.get", lambda *args, **kwargs: FakeResponse())
+    _user_id, csrf = login_client(app, client)
+    assert save_config(client).status_code == 200
+
+    response = client.post("/api/validate/tailscale", json={}, headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["source"] == "stored"
+    assert payload["valid"] is True
+    assert payload["network_ok"] is True
+
+
+def test_github_test_uses_stored_token_and_distinguishes_owner(app, client, fake_github):
+    """Test C: Uji GitHub memakai token tersimpan; token milik akun lain
+    dibedakan dengan jelas dari token valid."""
+    _user_id, csrf = login_client(app, client)
+
+    stored = client.post("/api/validate/github", json={}, headers={"X-CSRF-Token": csrf})
+    assert stored.status_code == 200
+    stored_payload = stored.get_json()
+    assert stored_payload["valid"] is True
+    assert stored_payload["source"] in {"oauth", "pat"}
+
+    fake_github.login = "mallory"
+    other = client.post(
+        "/api/validate/github",
+        json={"github_token": "ghp_whatever"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert other.status_code == 200
+    other_payload = other.get_json()
+    assert other_payload["valid"] is False
+    owner_check = next(check for check in other_payload["checks"] if check["name"] == "owner")
+    assert owner_check["ok"] is False
+
+
+def test_updating_other_fields_preserves_tailscale_key(app, client, fake_github, monkeypatch):
+    """Test D: memperbarui field lain tanpa mengisi ulang Tailscale key
+    tidak menghapus/mengubah key yang sudah tersimpan."""
+    monkeypatch.setattr("web.rdp.validate_auth_key", validate_auth_key)
+    user_id, _csrf = login_client(app, client)
+    original_key = "tskey-auth-kOriginal1234567890"
+
+    assert save_config(client, tailscale_auth_key=original_key).status_code == 200
+    again = save_config(client, tailscale_auth_key="", session_minutes="120")
+    assert again.status_code == 200, again.get_json()
+
+    with app.app_context():
+        row = db.query_one("SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'", (user_id,))
+        assert decrypt_text(row["ciphertext"]) == original_key
+        config = rdp.public_config(user_id)
+        assert config["session_minutes"] == 120
+        assert config["ready_to_start"] is True

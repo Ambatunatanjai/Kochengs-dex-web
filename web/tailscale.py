@@ -10,6 +10,7 @@ bergabung ke tailnet (langkah "Joining your Tailscale network").
 from __future__ import annotations
 
 import re
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
 
@@ -75,33 +76,30 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
 
     network_ok: bool | None = None
     if check_network and not any(not item["ok"] for item in checks):
-        network_results = []
-        for name, url, label in (
-            ("control-plane", CONTROL_PLANE_URL, "Tailscale coordination server"),
-            ("packages", PACKAGES_URL, "Server paket Tailscale"),
-        ):
+
+        def _probe(url: str, label: str) -> dict:
             try:
-                response = requests.get(url, timeout=8, allow_redirects=True)
+                response = requests.get(url, timeout=5, allow_redirects=True)
                 reachable = response.status_code < 500
-                network_results.append(reachable)
-                checks.append(
-                    _check(
-                        name,
-                        reachable,
-                        f"{label} {'terjangkau' if reachable else 'merespons dengan error'} "
-                        f"(HTTP {response.status_code}).",
-                    )
+                return _check(
+                    label[0],
+                    reachable,
+                    f"{label[1]} {'terjangkau' if reachable else 'merespons dengan error'} "
+                    f"(HTTP {response.status_code}).",
                 )
             except requests.RequestException:
-                network_results.append(False)
-                checks.append(
-                    _check(
-                        name,
-                        False,
-                        f"{label} tidak dapat dijangkau dari server ini.",
-                    )
-                )
-        network_ok = all(network_results)
+                return _check(label[0], False, f"{label[1]} tidak dapat dijangkau dari server ini.")
+
+        probes = [
+            ("control-plane", CONTROL_PLANE_URL, "Tailscale coordination server"),
+            ("packages", PACKAGES_URL, "Server paket Tailscale"),
+        ]
+        # Kedua server dicek paralel agar tombol Uji selesai dalam ~5 detik,
+        # bukan menunggu dua timeout berurutan.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            results = list(pool.map(lambda item: _probe(item[1], (item[0], item[2])), probes))
+        checks.extend(results)
+        network_ok = all(item["ok"] for item in results)
 
     format_ok = bool(checks) and checks[0]["ok"]
     valid = format_ok

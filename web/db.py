@@ -44,7 +44,10 @@ def days_from_now(days: int) -> str:
 def connect(path: str | Path) -> sqlite3.Connection:
     """Membuka koneksi SQLite baru (dipakai juga oleh worker thread)."""
 
-    db_path = Path(path)
+    db_path = Path(path).expanduser()
+    if not db_path.is_absolute():
+        # Jangkar relatif ke root proyek, bukan cwd proses (lihat config.py).
+        db_path = Path(__file__).resolve().parent.parent / db_path
     db_path.parent.mkdir(parents=True, exist_ok=True)
     connection = sqlite3.connect(str(db_path), timeout=30)
     connection.row_factory = sqlite3.Row

@@ -42,7 +42,9 @@
   }
 
   async function testGithub(button) {
+    const originalLabel = button.textContent;
     button.disabled = true;
+    button.textContent = "Menguji…";
     try {
       const token = form.querySelector("[data-github-token]")?.value || "";
       const result = await api("/api/validate/github", {
@@ -56,11 +58,14 @@
       toast(error.message, "error");
     } finally {
       button.disabled = false;
+      button.textContent = originalLabel;
     }
   }
 
   async function testTailscale(button) {
+    const originalLabel = button.textContent;
     button.disabled = true;
+    button.textContent = "Menguji…";
     try {
       const key = form.querySelector("[data-tailscale-key]")?.value || "";
       const result = await api("/api/validate/tailscale", {
@@ -77,6 +82,7 @@
       toast(error.message, "error");
     } finally {
       button.disabled = false;
+      button.textContent = originalLabel;
     }
   }
 
@@ -109,25 +115,69 @@
     if (type) saveStatus.classList.add(`is-${type}`);
   }
 
+  // Setelah simpan berhasil, perbarui indikator dari respons API (sumber
+  // kebenaran = database) di tempat — tanpa reload penuh yang membuat
+  // field terkesan kembali ke default. Input rahasia selalu dikosongkan
+  // karena nilainya tidak pernah ditampilkan kembali.
+  function applyConfigState(config) {
+    if (!config) return;
+    const creds = config.credentials || {};
+    const pill = document.querySelector("[data-ready-pill]");
+    if (pill) {
+      pill.dataset.tone = config.ready_to_start ? "ok" : "warn";
+      const label = pill.querySelector("[data-ready-label]");
+      if (label) label.textContent = config.ready_to_start ? "Siap START" : "Belum lengkap";
+    }
+    const githubBadge = document.querySelector("[data-github-badge]");
+    if (githubBadge) {
+      githubBadge.dataset.tone = creds.github_configured ? "ok" : "idle";
+      githubBadge.textContent = creds.github_configured ? "Terhubung" : "Belum terhubung";
+    }
+    const tailscaleBadge = document.querySelector("[data-tailscale-badge]");
+    if (tailscaleBadge) {
+      tailscaleBadge.dataset.tone = creds.tailscale_saved ? "ok" : "idle";
+      tailscaleBadge.textContent = creds.tailscale_saved ? "Tersimpan" : "Belum ada";
+    }
+    const tokenInput = form.querySelector("[data-github-token]");
+    const keyInput = form.querySelector("[data-tailscale-key]");
+    if (tokenInput) tokenInput.value = "";
+    if (keyInput) keyInput.value = "";
+    if (passwordInput) {
+      passwordInput.value = "";
+      passwordInput.placeholder = "Tersimpan — isi untuk mengganti";
+    }
+  }
+
+  let saving = false;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    if (saving) return;
+    saving = true;
     const submit = form.querySelector('button[type="submit"]');
+    const originalLabel = submit?.textContent || "";
     const data = Object.fromEntries(new FormData(form).entries());
     data.generate_password = generateInput?.checked ? "1" : "";
     if (passwordInput?.disabled) data.rdp_password = "";
 
-    if (submit) submit.disabled = true;
+    if (submit) {
+      submit.disabled = true;
+      submit.textContent = "Menyimpan…";
+    }
     setSaveState("Menyimpan konfigurasi…");
     try {
       const result = await api("/api/config", { method: "POST", body: data });
+      applyConfigState(result.config);
       setSaveState("Konfigurasi tersimpan.", "ok");
       toast(result.message || "Konfigurasi tersimpan.", "success");
-      window.setTimeout(() => window.location.reload(), 700);
     } catch (error) {
       setSaveState(error.message, "error");
       toast(error.message, "error");
     } finally {
-      if (submit) submit.disabled = false;
+      saving = false;
+      if (submit) {
+        submit.disabled = false;
+        submit.textContent = originalLabel;
+      }
     }
   });
 
@@ -174,5 +224,10 @@
   if (window.location.hash === "#tailscale") {
     form.querySelector("[data-tailscale-key]")?.focus();
   }
+  window.addEventListener("pageshow", (event) => {
+    // Halaman dipulihkan dari cache browser: muat ulang agar nilai yang
+    // tampil adalah nilai terbaru dari database.
+    if (event.persisted) window.location.reload();
+  });
   setText("[data-save-status]", saveStatus?.textContent || "");
 })();

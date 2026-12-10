@@ -156,6 +156,25 @@
     </div>
   </footer>
     </div>
+
+    <nav class="bottom-nav" data-bottom-nav aria-label="Navigasi bawah">
+      <a href="{{ url_for('dashboard.dashboard') }}" class="{{ 'is-active' if active_page == 'dashboard' }}">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+        <span>Dashboard</span>
+      </a>
+      <a href="{{ url_for('dashboard.dashboard') }}#rdp">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+        <span>RDP</span>
+      </a>
+      <a href="{{ url_for('dashboard.settings') }}" class="{{ 'is-active' if active_page == 'settings' }}">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="7" cy="17" r="2.2"/></svg>
+        <span>Settings</span>
+      </a>
+      <a href="{{ url_for('dashboard.repository_page') }}#activity">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+        <span>Activity</span>
+      </a>
+    </nav>
   </div>
   {% else %}
   <footer class="site-footer public-footer">

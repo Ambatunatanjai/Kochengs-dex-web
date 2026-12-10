@@ -10,9 +10,9 @@
     <p class="page-sub">Kredensial disimpan terenkripsi di backend dan tidak pernah dikirim kembali ke browser.</p>
   </div>
   <div class="page-actions">
-    <span class="status-pill" data-tone="{{ 'ok' if config.ready_to_start else 'warn' }}" title="{{ config.missing|map(attribute='label')|join(', ') }}">
+    <span class="status-pill" data-ready-pill data-tone="{{ 'ok' if config.ready_to_start else 'warn' }}" title="{{ config.missing|map(attribute='label')|join(', ') }}">
       <span class="status-dot"></span>
-      <span>{{ 'Siap START' if config.ready_to_start else 'Belum lengkap' }}</span>
+      <span data-ready-label>{{ 'Siap START' if config.ready_to_start else 'Belum lengkap' }}</span>
     </span>
   </div>
 </div>
@@ -33,7 +33,7 @@
         <span class="card-kicker">01 · GitHub</span>
         <h2>Koneksi GitHub</h2>
       </div>
-      <span class="badge" data-tone="{{ 'ok' if config.credentials.github_configured else 'idle' }}">
+      <span class="badge" data-github-badge data-tone="{{ 'ok' if config.credentials.github_configured else 'idle' }}">
         {{ 'Terhubung' if config.credentials.github_configured else 'Belum terhubung' }}
       </span>
     </div>
@@ -87,7 +87,7 @@
         <span class="card-kicker">02 · Tailscale</span>
         <h2>Tailscale Auth Key</h2>
       </div>
-      <span class="badge" data-tone="{{ 'ok' if config.credentials.tailscale_saved else 'idle' }}">
+      <span class="badge" data-tailscale-badge data-tone="{{ 'ok' if config.credentials.tailscale_saved else 'idle' }}">
         {{ 'Tersimpan' if config.credentials.tailscale_saved else 'Belum ada' }}
       </span>
     </div>

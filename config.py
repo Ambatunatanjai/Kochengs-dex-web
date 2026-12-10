@@ -33,6 +33,22 @@ def env_int(name: str, default: int) -> int:
         return default
 
 
+def _database_path(raw: str | None) -> str:
+    """Resolusi path database menjadi absolut.
+
+    Nilai relatif (mis. ``./database/kochengsdex.sqlite3`` dari .env.example)
+    selalu dijangkarkan ke root proyek, BUKAN ke working directory proses.
+    Tanpa ini, aplikasi yang direstart dari direktori berbeda (systemd,
+    shell lain) diam-diam memakai file database kosong yang berbeda —
+    konfigurasi yang sudah disimpan tampak hilang/kembali ke default.
+    """
+    candidate = (raw or "").strip()
+    path = Path(candidate).expanduser() if candidate else BASE_DIR / "database" / "kochengsdex.sqlite3"
+    if not path.is_absolute():
+        path = BASE_DIR / path
+    return str(path)
+
+
 class Config:
     """Konfigurasi default untuk development.
 
@@ -64,7 +80,7 @@ class Config:
     GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 
     # --- Penyimpanan -------------------------------------------------------
-    DATABASE_PATH = os.getenv("DATABASE_PATH", str(BASE_DIR / "database" / "kochengsdex.sqlite3"))
+    DATABASE_PATH = _database_path(os.getenv("DATABASE_PATH"))
     MIGRATIONS_DIR = str(BASE_DIR / "database" / "migrations")
     RDP_TEMPLATE_DIR = str(BASE_DIR / "rdp")
 
