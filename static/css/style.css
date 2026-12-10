@@ -1319,19 +1319,10 @@ body.nav-is-open { overflow: hidden; }
 .btn-google:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
 .btn-google:active { transform: translateY(1px); }
 .btn.is-loading { opacity: 0.72; pointer-events: none; }
-.public-header-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
-.public-nav { margin-left: 0; }
-.btn-label-short { display: none; }
+/* Header publik tanpa tombol auth: nav publik kembali rata kanan. */
 .auth-switch { text-align: center; color: var(--muted); font-size: 0.88rem; margin: 16px 0 0; }
 .landing-cta-actions { justify-content: center; margin-bottom: 0; }
-@media (max-width: 720px) {
-  .public-header .btn-label-full { display: none; }
-  .public-header .btn-label-short { display: inline; }
-}
-@media (max-width: 480px) {
-  .public-header .btn { padding: 8px 10px; }
-  .public-header-actions { gap: 8px; }
-}
+
 
 /* ==========================================================================
    Polish: tema tombol Google, spacing grup tombol, jarak card langsung
@@ -1356,7 +1347,6 @@ body.nav-is-open { overflow: hidden; }
 .page-actions, .control-actions, .confirm-actions { gap: 12px; }
 .card-links, .connection-actions, .log-tools { gap: 10px; }
 .admin-pager { gap: 10px; }
-.public-header-actions { gap: 12px; }
 .hero-ctas { gap: 14px; row-gap: 12px; }
 .hero-ctas .btn, .landing-cta-actions .btn { min-height: 48px; }
 
@@ -1366,3 +1356,61 @@ body.nav-is-open { overflow: hidden; }
 main.page > .card { margin-bottom: 20px; }
 main.page > .card:last-child { margin-bottom: 0; }
 main.page > .dashboard-grid { margin-bottom: 20px; }
+
+/* ==========================================================================
+   Standar tombol autentikasi (.btn-auth) — satu desain untuk Google &
+   GitHub di hero, bottom CTA, /login, /register, dan halaman koneksi.
+   Semi-transparan sesuai tema, sama dengan tombol header sebelumnya.
+   ========================================================================== */
+.btn-auth {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.08), rgba(255, 255, 255, 0.02));
+  color: var(--text);
+  border: 1px solid var(--border-strong);
+  border-radius: 12px;
+  font-size: 0.92rem;
+  font-weight: 600;
+  min-height: 48px;
+  padding: 12px 22px;
+  box-shadow: var(--shadow-soft);
+  transition: background 0.18s ease, border-color 0.18s ease, color 0.18s ease, transform 0.14s ease, box-shadow 0.18s ease;
+}
+.btn-auth svg { width: 20px; height: 20px; flex-shrink: 0; }
+.btn-auth:hover {
+  color: #ffffff;
+  border-color: rgba(129, 140, 248, 0.55);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05));
+}
+.btn-auth:active { transform: translateY(1px); }
+.btn-auth:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.btn-auth:disabled { opacity: 0.55; cursor: not-allowed; transform: none; }
+.btn-auth.is-loading { opacity: 0.72; pointer-events: none; }
+
+/* Hero & bottom CTA: kedua tombol auth sama lebar/tinggi. */
+.hero-ctas .btn-auth, .landing-cta-actions .btn-auth {
+  flex: 1 1 220px;
+  max-width: 300px;
+}
+.landing-cta-actions { justify-content: center; width: 100%; }
+@media (max-width: 560px) {
+  .hero-ctas { flex-direction: column; align-items: stretch; }
+  .hero-ctas .btn-auth, .landing-cta-actions .btn-auth { flex: none; width: 100%; max-width: none; }
+}
+
+/* /login minimalis: satu card di tengah, tanpa kolom visual promosi. */
+.auth-layout-single {
+  display: grid;
+  grid-template-columns: minmax(0, 460px);
+  justify-content: center;
+  align-content: center;
+  min-height: calc(100vh - 160px);
+  padding: 24px 0 40px;
+}
+.auth-layout-single .auth-panel { width: 100%; }
+.auth-layout-single .auth-card { padding: 34px 30px; }
+.auth-brand-centered { justify-content: center; text-align: left; margin-bottom: 22px; }
+.auth-buttons { display: grid; gap: 12px; }
+.auth-layout-single .auth-card-head { text-align: center; margin-bottom: 22px; }
+.auth-layout-single .auth-card-head h2 { font-size: 1.4rem; }
+@media (max-width: 560px) {
+  .auth-layout-single .auth-card { padding: 26px 20px; }
+}

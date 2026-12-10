@@ -33,8 +33,9 @@ def test_google_button_visible_on_register_page(client):
 
 def test_google_button_visible_on_landing_and_public_header(client):
     body = client.get("/").get_data(as_text=True)
-    # Header publik + hero + CTA penutup: semua terhubung ke endpoint yang sama.
-    assert body.count("/auth/google") >= 3
+    # Hero + CTA penutup terhubung ke endpoint yang sama (header tidak
+    # lagi menampilkan tombol auth sejak perapihan header).
+    assert body.count("/auth/google") >= 2
     assert "Continue with Google" in body
 
 

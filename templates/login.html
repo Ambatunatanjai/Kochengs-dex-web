@@ -4,56 +4,24 @@
 {% block main_class %}auth-shell{% endblock %}
 
 {% block content %}
-<section class="auth-layout">
-  <div class="auth-visual">
-    <div class="auth-brand">
-      <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="46" height="46">
-      <div>
-        <strong>{{ app_name }}</strong>
-        <span>{{ app_tagline }}</span>
-      </div>
-    </div>
-
-    <div class="auth-copy">
-      <span class="eyebrow"><span class="dot"></span> Multi-user RDP orchestration</span>
-      <h1>Windows RDP dalam satu klik, di tailnet Anda sendiri.</h1>
-      <p>
-        Login dengan GitHub, simpan konfigurasi Tailscale, lalu jalankan sesi.
-        Panel membuat repository privat, mengunggah proyek Kochengsdex, mengatur
-        secrets, dan memantau workflow sampai RDP siap.
-      </p>
-    </div>
-
-    <div class="terminal-card" aria-hidden="true">
-      <div class="terminal-bar">
-        <span></span><span></span><span></span>
-        <em>kochengsdex ~ rdp</em>
-      </div>
-      <pre><span class="t-dim">$</span> kochengsdex start --user <span class="t-accent">@anda</span>
-<span class="t-ok">✔</span> repository privat dibuat
-<span class="t-ok">✔</span> secrets dikonfigurasi
-<span class="t-ok">✔</span> workflow dijalankan
-<span class="t-ok">✔</span> tailscale terhubung
-<span class="t-accent">→ RDP siap: 100.x.y.z:3389</span></pre>
-    </div>
-
-    <ul class="auth-points">
-      <li><span>01</span> Terisolasi per akun GitHub</li>
-      <li><span>02</span> Kredensial terenkripsi di server</li>
-      <li><span>03</span> Tanpa port RDP terbuka ke internet</li>
-    </ul>
-  </div>
-
+<section class="auth-layout-single">
   <div class="auth-panel">
     <div class="auth-card">
+      <div class="auth-brand auth-brand-centered">
+        <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="46" height="46">
+        <div>
+          <strong>{{ app_name }}</strong>
+          <span>{{ app_tagline }}</span>
+        </div>
+      </div>
+
       <div class="auth-card-head">
-        <span class="eyebrow">Selamat datang</span>
         {% if register_mode %}
         <h2>Buat akun Kochengsdex</h2>
         <p>Daftar dengan Google atau GitHub — akun dibuat otomatis, tidak perlu kata sandi.</p>
         {% else %}
         <h2>Masuk ke control panel</h2>
-        <p>Gunakan akun Google atau GitHub Anda. Tidak perlu membuat akun baru.</p>
+        <p>Gunakan akun Google atau GitHub Anda.</p>
         {% endif %}
       </div>
 
@@ -72,26 +40,21 @@
       </div>
       {% endif %}
 
-      {% if oauth_enabled %}
-      <a class="btn btn-github btn-block" href="{{ url_for('auth.github_start', next=next or none) }}">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
-          <path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.1c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69-1.05-.72.08-.7.08-.7 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.7 5.39-5.26 5.68.41.36.78 1.06.78 2.14v3.17c0 .3.21.67.8.55A11.51 11.51 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/>
-        </svg>
-        Lanjutkan dengan GitHub
-      </a>
-      {% else %}
-      <button class="btn btn-github btn-block" type="button" disabled>GitHub OAuth belum aktif</button>
-      {% endif %}
+      <div class="auth-buttons">
+        <a class="btn btn-auth btn-block" href="{{ url_for('google_auth.google_start', next=next or none) }}" data-oauth-start>
+          <svg viewBox="0 0 24 24" width="20" height="20" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5l-3.9 3C3.3 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.4a7.2 7.2 0 0 1 0-4.8l-3.9-3a12 12 0 0 0 0 10.8l3.9-3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.6l3.9 3c.9-2.9 3.6-4.9 6.8-4.9z"/></svg>
+          <span class="btn-label">Continue with Google</span>
+        </a>
+        {% if oauth_enabled %}
+        <a class="btn btn-auth btn-block" href="{{ url_for('auth.github_start', next=next or none) }}">
+          <svg viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.1c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.4-5.24 5.69.41.36.78 1.06.78 2.13v3.17c0 .3.21.66.79.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+          <span class="btn-label">Continue with GitHub</span>
+        </a>
+        {% else %}
+        <button class="btn btn-auth btn-block" type="button" disabled>GitHub OAuth belum aktif</button>
+        {% endif %}
+      </div>
 
-      <div class="auth-divider" aria-hidden="true"><span>atau</span></div>
-      <a class="btn btn-google btn-block" href="{{ url_for('google_auth.google_start', next=next or none) }}" data-oauth-start>
-        <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path fill="#4285F4" d="M23.5 12.3c0-.9-.1-1.5-.3-2.2H12v4.3h6.5c-.1 1.1-.8 2.7-2.4 3.8l3.7 2.9c2.3-2.1 3.7-5.1 3.7-8.8z"/><path fill="#34A853" d="M12 24c3.2 0 5.9-1.1 7.9-2.9l-3.7-2.9c-1 .7-2.4 1.2-4.2 1.2-3.2 0-5.9-2.1-6.8-5l-3.9 3C3.3 21.3 7.3 24 12 24z"/><path fill="#FBBC05" d="M5.2 14.4a7.2 7.2 0 0 1 0-4.8l-3.9-3a12 12 0 0 0 0 10.8l3.9-3z"/><path fill="#EA4335" d="M12 4.7c1.8 0 3 .8 3.7 1.4l3.3-3.2C17.9 1.1 15.2 0 12 0 7.3 0 3.3 2.7 1.3 6.6l3.9 3c.9-2.9 3.6-4.9 6.8-4.9z"/></svg>
-        <span class="btn-label">Continue with Google</span>
-      </a>
-      <p class="auth-legal">
-        Pengguna yang masuk dengan Google wajib menghubungkan akun GitHub
-        (OAuth atau Personal Access Token) sebelum menggunakan fitur utama panel.
-      </p>
       <p class="auth-switch">
         {% if register_mode %}
         Sudah punya akun? <a href="{{ url_for('auth.login') }}">Masuk di sini</a>
@@ -99,22 +62,6 @@
         Belum punya akun? <a href="{{ url_for('auth.register') }}">Buat akun dengan Google atau GitHub</a>
         {% endif %}
       </p>
-
-      <p class="auth-legal">
-        Dengan masuk, Anda mengizinkan panel membuat repository atas nama akun
-        Anda dan mengelola GitHub Actions di repository tersebut. Panel tidak
-        pernah mengirim token ke browser.
-      </p>
-    </div>
-
-    <div class="auth-aside">
-      <span class="lock-icon" aria-hidden="true">
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M6 10V8a6 6 0 1 1 12 0v2" stroke="currentColor" stroke-width="2"/><rect x="4" y="10" width="16" height="11" rx="3" stroke="currentColor" stroke-width="2"/></svg>
-      </span>
-      <div>
-        <strong>Keamanan bawaan</strong>
-        <span>Token dan password RDP dienkripsi (Fernet), sesi dilindungi CSRF, dan repository bersifat privat.</span>
-      </div>
     </div>
   </div>
 </section>

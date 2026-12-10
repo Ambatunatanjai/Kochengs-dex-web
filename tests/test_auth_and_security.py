@@ -53,7 +53,9 @@ def test_root_shows_landing_for_anonymous(client):
     assert "Kochengsdex" in body
     assert "Sahabat AI Nusantara" in body
     assert "Login with GitHub" in body
-    assert "Pelajari Fitur" in body
+    assert "Pelajari Fitur" not in body
+    assert "Continue with Google" in body
+    assert "Continue with GitHub" in body
     assert "GitHub Integration" in body
     assert "Automated RDP Provisioning" in body
     assert "Multi-user Support" in body
