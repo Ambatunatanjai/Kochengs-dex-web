@@ -224,9 +224,12 @@ def resolve_github_token(user_id: int) -> tuple[str, str]:
     raise ConfigError("Token GitHub belum tersedia. Login ulang dengan GitHub atau simpan personal access token.")
 
 
-def client_for_user(user_id: int) -> GitHubClient:
+def client_for_user(user_id: int, timeout: int | None = None) -> GitHubClient:
     token, _source = resolve_github_token(user_id)
-    return GitHubClient(token, api_url=current_app.config["GITHUB_API_URL"])
+    kwargs: dict[str, Any] = {}
+    if timeout is not None:
+        kwargs["timeout"] = timeout
+    return GitHubClient(token, api_url=current_app.config["GITHUB_API_URL"], **kwargs)
 
 
 def _save_credential(
@@ -1235,7 +1238,9 @@ def _refresh_latest(user_id: int, force: bool = False) -> None:
 
     with _refresh_lock:
         try:
-            client = client_for_user(user_id)
+            # Timeout pendek khusus jalur refresh status: polling dashboard
+            # tidak boleh tertahan panggilan GitHub yang lambat.
+            client = client_for_user(user_id, timeout=10)
             _sync_run_to_db(row, client, full_name)
         except GitHubError as exc:
             db.execute(

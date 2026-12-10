@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import logging
 from datetime import datetime, timezone
+from pathlib import Path
 
 from flask import Flask, g, jsonify, render_template, request
 from werkzeug.middleware.proxy_fix import ProxyFix
@@ -65,10 +67,32 @@ def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
 
 
 def _register_context(app: Flask) -> None:
+    # Versi aset otomatis dari isi file: setiap perubahan CSS/JS menghasilkan
+    # URL baru (?v=<hash>), sehingga browser/proxy tidak pernah menyajikan
+    # aset lama tanpa batas setelah deploy — tanpa perlu menaikkan angka
+    # versi secara manual setiap perubahan.
+    digest = hashlib.sha256()
+    for relative in (
+        "css/style.css",
+        "js/app.js",
+        "js/dashboard.js",
+        "js/settings.js",
+        "js/repository.js",
+        "js/monitor.js",
+        "images/logo.svg",
+    ):
+        asset_path = Path(app.static_folder or "") / relative
+        try:
+            digest.update(asset_path.read_bytes())
+        except OSError:
+            digest.update(relative.encode("utf-8"))
+    asset_version = digest.hexdigest()[:12]
+
     @app.context_processor
     def inject_globals():
         return {
             "current_user": g.get("user"),
+            "asset_version": asset_version,
             "app_name": app.config.get("APP_NAME", "Kochengsdex"),
             "app_tagline": app.config.get("APP_TAGLINE", "RDP Control Panel"),
             "support_url": app.config.get("SUPPORT_URL", ""),

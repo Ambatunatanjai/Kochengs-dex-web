@@ -254,7 +254,7 @@ def fake_github(monkeypatch):
         return fake
 
     monkeypatch.setattr("web.rdp.GitHubClient", fake_client)
-    monkeypatch.setattr("web.rdp.client_for_user", lambda user_id: fake)
+    monkeypatch.setattr("web.rdp.client_for_user", lambda user_id, timeout=None: fake)
     monkeypatch.setattr("web.dashboard.GitHubClient", fake_client)
     monkeypatch.setattr(
         "web.rdp.validate_auth_key",

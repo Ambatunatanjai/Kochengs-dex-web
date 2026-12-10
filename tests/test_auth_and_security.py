@@ -184,9 +184,11 @@ def test_logout_full_flow_preserves_configuration(app, client, fake_github):
 
 
 def test_static_assets_are_versioned(client):
+    import re
+
     body = client.get("/login").get_data(as_text=True)
-    assert "css/style.css?v=" in body
-    assert "js/app.js?v=" in body
+    assert re.search(r"css/style\.css\?v=[0-9a-f]{12}", body)
+    assert re.search(r"js/app\.js\?v=[0-9a-f]{12}", body)
 
 
 def test_status_payload_never_contains_secrets(app, client, fake_github):
