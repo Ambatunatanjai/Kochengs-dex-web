@@ -1,6 +1,7 @@
 {% extends "base.html" %}
 {% block title %}Live Monitor{% endblock %}
 {% block body_class %}app-page monitor-page{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endblock %}
 
 {% block content %}
 <div class="page-head" data-monitor
@@ -78,7 +79,7 @@
         <span class="live-flag" data-live-flag data-tone="idle"><span></span> LIVE</span>
       </div>
     </div>
-    <pre class="log-output log-output-tall" data-log-output aria-live="off"><span class="log-placeholder">Log akan muncul saat workflow berjalan.</span></pre>
+    <pre class="log-output log-output-tall" data-log-output aria-live="off">{% if logs and logs.available %}{% for line in logs.lines %}<span class="log-line">{{ line }}</span>{% endfor %}{% elif logs and logs.message %}<span class="log-placeholder">{{ logs.message }}</span>{% else %}<span class="log-placeholder">Log akan muncul saat workflow berjalan.</span>{% endif %}</pre>
     <div class="log-footer">
       <span data-log-meta>Menunggu workflow</span>
       <span data-log-count></span>

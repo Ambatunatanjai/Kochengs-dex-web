@@ -89,6 +89,19 @@ def index():
 @security.login_required
 def dashboard():
     status = rdp.status_payload(g.user)
+    try:
+        logs_payload = rdp.get_logs(g.user)
+    except Exception:
+        current_app.logger.exception("Gagal memuat log workflow untuk dashboard")
+        logs_payload = {"available": False, "lines": [], "message": "Log workflow tidak dapat dimuat saat ini."}
+    try:
+        # Password hanya terisi bila sesi benar-benar aktif (logika reveal
+        # yang sama dengan endpoint API); selain itu None -> ditampilkan
+        # sebagai titik-titik di template.
+        connection_password = rdp.connection_payload(g.user, reveal=True).get("password")
+    except Exception:
+        current_app.logger.exception("Gagal memuat password sesi untuk dashboard")
+        connection_password = None
     return render_template(
         "dashboard.html",
         status=status,
@@ -96,6 +109,8 @@ def dashboard():
         session=status["session"],
         phases=status["phases"],
         activity=status["activity"],
+        logs=logs_payload,
+        connection_password=connection_password,
         active_page="dashboard",
     )
 
@@ -284,9 +299,15 @@ def dashboard_restart():
 @security.login_required
 def monitor():
     session = rdp.public_session(rdp.latest_session_row(g.user["id"]))
+    try:
+        logs_payload = rdp.get_logs(g.user)
+    except Exception:
+        current_app.logger.exception("Gagal memuat log workflow untuk monitor")
+        logs_payload = {"available": False, "lines": [], "message": "Log workflow tidak dapat dimuat saat ini."}
     return render_template(
         "monitor.html",
         session=session,
+        logs=logs_payload,
         active_page="monitor",
     )
 

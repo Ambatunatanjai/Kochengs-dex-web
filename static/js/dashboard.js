@@ -646,6 +646,16 @@
     }, 1000);
   }
 
+  // Adopsi password yang sudah dirender server (sesi aktif) sebagai state
+  // revealed agar tidak kembali tertutup oleh render polling pertama.
+  if (el.connPassword) {
+    const rendered = el.connPassword.textContent.trim();
+    if (rendered && !rendered.includes("••")) {
+      state.password = rendered;
+      state.revealed = true;
+    }
+  }
+
   bind();
   loadStatus(true);
   loadLogs(true);

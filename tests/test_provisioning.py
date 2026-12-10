@@ -488,6 +488,33 @@ def test_logs_fall_back_to_live_steps_while_run_in_progress(app, client, fake_gi
     assert "Start the Kochengsdex desktop" in text
 
 
+def test_dashboard_server_renders_connection_identity_and_live_fallback(app, client, fake_github):
+    """Identitas koneksi dirender server saat sesi siap, dan halaman
+    memiliki fallback auto-refresh khusus saat JavaScript tidak berjalan."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password="VeryStrongPassword1")
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+    client.get("/api/status")  # sinkronkan connection_ready ke DB
+
+    body = client.get("/dashboard").get_data(as_text=True)
+    assert ">100.99.1.2<" in body
+    assert "VeryStrongPassword1" in body
+    assert "kochengsdex-1001" in body
+    assert 'http-equiv="refresh"' in body
+    assert "data-connection-body" in body and "data-connection-body hidden" not in body
+
+
+def test_monitor_server_renders_live_steps_without_javascript(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+
+    body = client.get("/monitor").get_data(as_text=True)
+    assert "Start the Kochengsdex desktop" in body
+    assert 'http-equiv="refresh"' in body
+
+
 def test_logs_with_undecryptable_github_credential_return_payload_not_500(app, client, fake_github, monkeypatch):
     """Kredensial yang tidak dapat dibuka membuat log menjawab payload
     tidak-tersedia yang jelas, bukan HTTP 500 yang membekukan panel."""
