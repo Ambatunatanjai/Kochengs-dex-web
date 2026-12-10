@@ -154,7 +154,16 @@
       const status = document.querySelector("[data-activity-status]");
       if (status) status.textContent = `${(data.activity || []).length} aktivitas terakhir`;
     } catch (error) {
-      /* diam */
+      const list = document.querySelector("[data-activity-list]");
+      if (list) {
+        list.innerHTML = "";
+        const item = document.createElement("li");
+        item.className = "timeline-empty";
+        item.textContent = `Gagal memuat aktivitas: ${error.message}`;
+        list.appendChild(item);
+      }
+      const status = document.querySelector("[data-activity-status]");
+      if (status) status.textContent = "Gagal memuat aktivitas";
     }
   }
 

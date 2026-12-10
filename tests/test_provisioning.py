@@ -365,3 +365,47 @@ def test_repository_page_refresh_renders_runs_server_side(app, client, fake_gith
     body = client.get("/repository?refresh=1").get_data(as_text=True)
     assert "#1001" in body
     assert "Kochengsdex RDP Session" in body
+
+
+def test_missing_template_fails_before_creating_empty_repository(app, client, fake_github, tmp_path):
+    """Template yang tidak terbaca harus gagal SEBELUM repository dibuat,
+    bukan menyisakan repo kosong yang tampak berhasil dibuat."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    app.config["RDP_TEMPLATE_DIR"] = str(tmp_path / "missing-template")
+
+    start(client, csrf)
+
+    assert FULL_NAME not in fake_github.repos
+    assert fake_github.dispatched == []
+    session = client.get("/api/status").get_json()["session"]
+    assert session["status"] == "completed"
+    assert "template" in (session["error"] or "").lower()
+
+
+def test_existing_empty_repository_is_healed_on_start(app, client, fake_github):
+    """Repository yang sudah ada tetapi kosong (setup_state terlanjur
+    provisioned) harus diisi ulang file proyeknya saat START berikutnya."""
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    fake_github.seed_repo(FULL_NAME)
+    with app.app_context():
+        db.execute("UPDATE rdp_configs SET setup_state = 'provisioned' WHERE user_id = ?", (user_id,))
+
+    start(client, csrf)
+
+    files = fake_github.files[FULL_NAME]
+    assert ".github/workflows/kochengsdex-rdp.yml" in files
+    assert "scripts/setup.ps1" in files
+    assert len(fake_github.dispatched) == 1
+
+
+def test_repository_page_renders_initial_activity_server_side(app, client, fake_github):
+    """Aktivitas tampil langsung dari render server (tidak stuck di
+    teks memuat), meski JavaScript tidak berjalan."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+
+    body = client.get("/repository").get_data(as_text=True)
+    assert "Konfigurasi RDP berhasil disimpan." in body
+    assert "Memuat aktivitas" not in body

@@ -131,7 +131,17 @@
     <span class="inline-hint" data-activity-status></span>
   </div>
   <ul class="timeline timeline-wide" data-activity-list>
-    <li class="timeline-empty">Memuat aktivitas…</li>
+    {% for item in initial_activity %}
+    <li class="timeline-item" data-level="{{ item.level }}">
+      <span class="timeline-dot"></span>
+      <div>
+        <p>{{ item.message }}</p>
+        <small>{{ item.created_at|human_dt }} · {{ item.source }}</small>
+      </div>
+    </li>
+    {% else %}
+    <li class="timeline-empty">Belum ada aktivitas.</li>
+    {% endfor %}
   </ul>
 </section>
 

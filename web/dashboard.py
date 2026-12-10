@@ -111,11 +111,19 @@ def repository_page():
     overview = None
     if request.args.get("refresh") == "1":
         overview = rdp.repository_overview(g.user["id"], force=True)
+    initial_activity = [
+        dict(row)
+        for row in db.query_all(
+            "SELECT level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 15",
+            (g.user["id"],),
+        )
+    ]
     return render_template(
         "repository.html",
         config=config,
         history=history,
         overview=overview,
+        initial_activity=initial_activity,
         active_page="repository",
     )
 

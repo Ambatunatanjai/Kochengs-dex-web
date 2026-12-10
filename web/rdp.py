@@ -573,11 +573,18 @@ def ensure_repository(
     created = False
     repo: dict[str, Any]
 
+    files: dict[str, bytes] | None = None
     try:
         repo = client.get_repository(full_name)
     except GitHubError as exc:
         if exc.status != 404:
             raise
+        repo = None
+    if repo is None:
+        # Baca template SEBELUM membuat repository: template yang hilang
+        # harus gagal di sini, bukan menyisakan repository kosong yang
+        # tampak "berhasil dibuat" tetapi tidak berisi proyek RDP.
+        files = _read_template_files()
         repo = client.create_repository(
             config["repo_name"],
             private=(config["repo_visibility"] != "public"),
@@ -607,7 +614,7 @@ def ensure_repository(
     needs_upload = created or force_upload or config["setup_state"] != "provisioned"
     if not needs_upload:
         workflow = client.get_workflow(full_name, current_app.config["RDP_WORKFLOW_FILE"])
-        if workflow is None:
+        if workflow is None or client.get_file_text(full_name, "scripts/setup.ps1") is None:
             needs_upload = True
     if not managed and created:
         needs_upload = True
@@ -621,7 +628,8 @@ def ensure_repository(
             # Jangan menimpa connection.json yang sedang dipakai sesi berjalan.
             if client.get_contents(full_name, current_app.config["CONNECTION_FILE"]):
                 exclude.add(current_app.config["CONNECTION_FILE"])
-        files = _read_template_files(exclude=exclude)
+        if files is None:
+            files = _read_template_files(exclude=exclude)
         files[current_app.config["MARKER_FILE"]] = _marker_payload()
         client.upload_files(
             full_name,
@@ -629,6 +637,15 @@ def ensure_repository(
             "chore: provision proyek Kochengsdex RDP",
         )
         uploaded = True
+        # Verifikasi isi benar-benar ada di repository sebelum workflow
+        # dijalankan — repository kosong tidak boleh lolos sebagai sukses.
+        verified_workflow = client.get_workflow(full_name, current_app.config["RDP_WORKFLOW_FILE"])
+        verified_setup = client.get_file_text(full_name, "scripts/setup.ps1")
+        if verified_workflow is None or verified_setup is None:
+            raise ConfigError(
+                "File proyek belum terverifikasi di repository setelah upload. "
+                "Coba START RDP lagi atau gunakan Sinkronkan file di halaman Repository."
+            )
 
     client.set_actions_workflow_permissions(full_name)
     if progress and (created or uploaded):
