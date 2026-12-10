@@ -114,7 +114,9 @@ Jalankan:
 python app.py
 ```
 
-Buka <http://127.0.0.1:5000/login>.
+Buka <http://127.0.0.1:5000/>: pengunjung anonim melihat landing page publik
+Kochengsdex, sedangkan pengguna yang sudah login diarahkan ke dashboard.
+Halaman login langsung tersedia di `/login`.
 
 ### Membuat GitHub OAuth App
 

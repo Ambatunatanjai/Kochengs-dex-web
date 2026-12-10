@@ -5,6 +5,7 @@
 {% block content %}
 <div class="page-head" data-dashboard
      data-configured="{{ 'true' if config.configured else 'false' }}"
+     data-ready="{{ 'true' if config.ready_to_start else 'false' }}"
      data-repo-full="{{ config.repo_full_name or '' }}"
      data-repo-url="{{ config.repo_url or '' }}"
      data-actions-url="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '' }}">
@@ -25,18 +26,40 @@
   </div>
 </div>
 
-{% if not config.configured %}
+{% if config.missing %}
 <section class="callout callout-accent" data-setup-callout>
   <div>
-    <strong>Konfigurasi belum lengkap.</strong>
-    <p>Hubungkan GitHub, simpan Tailscale auth key, dan tentukan akun RDP untuk memulai.</p>
+    <strong>Konfigurasi belum lengkap — yang masih kurang:</strong>
+    <ul class="missing-list" data-missing-list>
+      {% for item in config.missing %}
+      <li><a href="{{ url_for('dashboard.settings') }}{{ item.href }}">{{ item.label }}</a></li>
+      {% endfor %}
+    </ul>
+    <p>Lengkapi item di atas di halaman Settings, lalu kembali ke sini dan tekan START RDP.</p>
   </div>
   <a class="btn btn-primary" href="{{ url_for('dashboard.settings') }}">Buka konfigurasi</a>
+</section>
+
+<section class="card onboarding-card" data-onboarding>
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Panduan memulai</span>
+      <h2>Langkah pertama Anda</h2>
+    </div>
+  </div>
+  <ol class="onboarding-steps">
+    <li class="is-done"><span class="step-marker" aria-hidden="true">✓</span><div><strong>Login menggunakan GitHub</strong><span>Anda sudah masuk sebagai @{{ current_user['login'] }}.</span></div></li>
+    <li class="{{ 'is-done' if config.credentials.github_configured else 'is-current' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.credentials.github_configured else '2' }}</span><div><strong>Hubungkan GitHub</strong><span>{{ 'OAuth / token GitHub aktif.' if config.credentials.github_configured else 'Login OAuth biasanya sudah cukup. Token PAT opsional di Settings.' }}</span></div></li>
+    <li class="{{ 'is-done' if config.credentials.tailscale_saved else 'is-current' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.credentials.tailscale_saved else '3' }}</span><div><strong>Masukkan konfigurasi Tailscale</strong><span>{{ 'Auth key tersimpan.' if config.credentials.tailscale_saved else 'Simpan Tailscale auth key agar runner bisa bergabung ke tailnet Anda.' }}</span></div></li>
+    <li class="{{ 'is-done' if config.configured else '' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.configured else '4' }}</span><div><strong>Simpan repository &amp; akun RDP</strong><span>Tentukan nama repository, username RDP, password, dan durasi sesi.</span></div></li>
+    <li class="{{ 'is-done' if config.ready_to_start else '' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.ready_to_start else '5' }}</span><div><strong>Periksa kelengkapan konfigurasi</strong><span>{{ 'Semua konfigurasi lengkap. Panel siap membuat repository & menjalankan workflow.' if config.ready_to_start else 'Pastikan tidak ada item yang kurang pada daftar di atas.' }}</span></div></li>
+    <li><span class="step-marker" aria-hidden="true">6</span><div><strong>Tekan START RDP, lalu pantau log</strong><span>Workflow berjalan di GitHub Actions. Setelah status “RDP aktif”, detail koneksi muncul di kartu sebelah kanan.</span></div></li>
+  </ol>
 </section>
 {% endif %}
 
 <section class="dashboard-grid">
-  <article class="card control-card">
+  <article class="card control-card" id="rdp">
     <div class="card-head">
       <div>
         <span class="card-kicker">RDP Control</span>
@@ -179,7 +202,7 @@
 </section>
 
 <section class="lower-grid">
-  <article class="card activity-card">
+  <article class="card activity-card" id="activity">
     <div class="card-head">
       <div>
         <span class="card-kicker">Activity</span>

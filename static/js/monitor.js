@@ -118,6 +118,11 @@
     }
   }
 
+  document.querySelector("[data-refresh-status]")?.addEventListener("click", () => {
+    toast("Memuat ulang status…", "info", 1400);
+    tick();
+  });
+
   els.pause?.addEventListener("click", () => {
     paused = !paused;
     els.pause.dataset.active = paused ? "true" : "false";

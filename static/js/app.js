@@ -176,10 +176,24 @@
   function initShell() {
     const navToggle = document.querySelector("[data-nav-toggle]");
     const nav = document.querySelector("[data-nav]");
+    const backdrop = document.querySelector("[data-nav-backdrop]");
+
+    const closeNav = () => {
+      if (!nav) return;
+      nav.classList.remove("is-open");
+      navToggle?.setAttribute("aria-expanded", "false");
+      if (backdrop) backdrop.hidden = true;
+    };
     if (navToggle && nav) {
       navToggle.addEventListener("click", () => {
         const open = nav.classList.toggle("is-open");
         navToggle.setAttribute("aria-expanded", String(open));
+        if (backdrop) backdrop.hidden = !open;
+      });
+      nav.querySelectorAll("a").forEach((link) => link.addEventListener("click", closeNav));
+      backdrop?.addEventListener("click", closeNav);
+      window.addEventListener("resize", () => {
+        if (window.innerWidth > 1024) closeNav();
       });
     }
 
@@ -197,10 +211,17 @@
         userToggle.setAttribute("aria-expanded", String(next));
       });
       document.addEventListener("click", (event) => {
-        if (!dropdown.hidden && !dropdown.contains(event.target)) close();
+        if (!dropdown.hidden && !dropdown.contains(event.target) && !userToggle.contains(event.target)) close();
       });
       document.addEventListener("keydown", (event) => {
-        if (event.key === "Escape") close();
+        if (event.key === "Escape") {
+          close();
+          closeNav();
+        }
+      });
+    } else {
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") closeNav();
       });
     }
   }

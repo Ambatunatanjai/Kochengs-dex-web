@@ -155,9 +155,16 @@
     }
   }
 
-  document.querySelector("[data-refresh-runs]")?.addEventListener("click", () => {
-    toast("Memuat ulang dari GitHub…", "info", 1600);
-    loadRepository(true);
+  document.querySelector("[data-refresh-runs]")?.addEventListener("click", async (event) => {
+    const button = event.currentTarget;
+    if (button.disabled) return;
+    button.disabled = true;
+    try {
+      toast("Memuat ulang dari GitHub…", "info", 1600);
+      await loadRepository(true);
+    } finally {
+      button.disabled = false;
+    }
   });
 
   document.querySelector("[data-sync-repo]")?.addEventListener("click", async (event) => {

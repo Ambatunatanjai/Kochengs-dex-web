@@ -114,6 +114,62 @@ def credential_status(user_id: int) -> dict[str, Any]:
     }
 
 
+def missing_configuration(user_id: int) -> list[dict[str, Any]]:
+    """Daftar konfigurasi yang benar-benar belum tersedia untuk START.
+
+    Setiap item diambil dari sumber datanya sendiri (baris kredensial /
+    baris konfigurasi milik pengguna ini), lengkap dengan label spesifik
+    dan tautan menuju bagian Settings yang relevan. Daftar kosong berarti
+    konfigurasi lengkap dan START boleh dijalankan.
+    """
+    missing: list[dict[str, Any]] = []
+
+    if _credential_row(user_id, "github_pat") is None and _credential_row(user_id, "github_oauth") is None:
+        missing.append(
+            {
+                "key": "github",
+                "label": "Koneksi GitHub (login OAuth atau personal access token)",
+                "href": "#github",
+            }
+        )
+    if _credential_row(user_id, "tailscale") is None:
+        missing.append(
+            {
+                "key": "tailscale",
+                "label": "Tailscale auth key",
+                "href": "#tailscale",
+            }
+        )
+
+    config = get_config(user_id)
+    if config is None:
+        missing.append(
+            {
+                "key": "repo_name",
+                "label": "Nama repository & visibilitas (belum disimpan)",
+                "href": "#repository",
+            }
+        )
+        missing.append(
+            {
+                "key": "rdp_username",
+                "label": "Username, password & durasi sesi RDP (belum disimpan)",
+                "href": "#rdp",
+            }
+        )
+        return missing
+
+    if not (config["repo_name"] or "").strip():
+        missing.append({"key": "repo_name", "label": "Nama repository", "href": "#repository"})
+    if not (config["rdp_username"] or "").strip():
+        missing.append({"key": "rdp_username", "label": "Username RDP", "href": "#rdp"})
+    if not (config["password_ciphertext"] or "").strip():
+        missing.append({"key": "rdp_password", "label": "Password RDP", "href": "#rdp"})
+    if not config["session_minutes"]:
+        missing.append({"key": "session_minutes", "label": "Durasi sesi RDP", "href": "#rdp"})
+    return missing
+
+
 def resolve_github_token(user_id: int) -> tuple[str, str]:
     pat = _credential_row(user_id, "github_pat")
     if pat:
@@ -265,39 +321,39 @@ def save_configuration(user, data) -> dict[str, Any]:
     requested_password = data.get("rdp_password") or ""
     generate = _truthy(data.get("generate_password"))
 
+    # Semua validasi dijalankan SEBELUM kredensial/config ditulis, supaya
+    # kegagalan satu item tidak meninggalkan penyimpanan setengah jadi
+    # (mis. PAT tersimpan tetapi baris konfigurasi tidak pernah dibuat).
+    github_info: dict[str, Any] | None = None
     if github_token:
         try:
-            info = GitHubClient(github_token, api_url=current_app.config["GITHUB_API_URL"]).check_token()
+            github_info = GitHubClient(github_token, api_url=current_app.config["GITHUB_API_URL"]).check_token()
         except GitHubError as exc:
             raise ConfigError(f"Token GitHub tidak dapat digunakan: {exc}") from exc
-        if str(info.get("login", "")).lower() != str(login).lower():
+        if str(github_info.get("login", "")).lower() != str(login).lower():
             raise ConfigError(
                 "Token GitHub tersebut milik akun lain. Gunakan token dari akun GitHub "
                 "yang sedang login agar repository tetap terisolasi."
             )
-        scopes = [scope.strip() for scope in (info.get("scopes") or "").split(",") if scope.strip()]
+        scopes = [scope.strip() for scope in (github_info.get("scopes") or "").split(",") if scope.strip()]
         if scopes:
-            missing = [scope for scope in ("repo", "workflow") if scope not in scopes]
-            if missing:
+            missing_scopes = [scope for scope in ("repo", "workflow") if scope not in scopes]
+            if missing_scopes:
                 raise ConfigError(
-                    "Token GitHub kurang izin: " + ", ".join(missing) + ". "
+                    "Token GitHub kurang izin: " + ", ".join(missing_scopes) + ". "
                     "Buat classic PAT dengan scope 'repo' dan 'workflow'."
                 )
-        _save_credential(
-            user_id,
-            "github_pat",
-            github_token,
-            {"login": info.get("login"), "scopes": info.get("scopes", ""), "source": "pat"},
-        )
-    elif not existing and not _credential_row(user_id, "github_oauth"):
-        raise ConfigError("Hubungkan akun GitHub atau simpan personal access token terlebih dahulu.")
+    elif _credential_row(user_id, "github_pat") is None and _credential_row(user_id, "github_oauth") is None:
+        raise ConfigError("Koneksi GitHub belum tersedia. Login ulang dengan GitHub atau simpan personal access token.")
 
     if tailscale_key:
-        result = validate_auth_key(tailscale_key)
+        # Validasi format saja untuk penyimpanan. Keterjangkauan server
+        # Tailscale bersifat informatif: kegagalan jaringan dari VPS tidak
+        # boleh menggagalkan penyimpanan kunci yang formatnya valid.
+        result = validate_auth_key(tailscale_key, check_network=False)
         if not result["valid"]:
             details = " ".join(item["message"] for item in result["checks"] if not item["ok"])
             raise ConfigError((result["message"] + " " + details).strip())
-        _save_credential(user_id, "tailscale", tailscale_key, {"source": "authkey"})
     elif not _credential_row(user_id, "tailscale"):
         raise ConfigError("Tailscale auth key wajib diisi.")
 
@@ -326,6 +382,18 @@ def save_configuration(user, data) -> dict[str, Any]:
         setup_state = "pending"
         if not existing or repo_name != existing["repo_name"]:
             repo_url = None
+
+    # Validasi lulus semua: sekarang simpan kredensial baru (bila ada),
+    # lalu baris konfigurasi.
+    if github_info is not None:
+        _save_credential(
+            user_id,
+            "github_pat",
+            github_token,
+            {"login": github_info.get("login"), "scopes": github_info.get("scopes", ""), "source": "pat"},
+        )
+    if tailscale_key:
+        _save_credential(user_id, "tailscale", tailscale_key, {"source": "authkey"})
 
     now = db.iso()
     if existing:
@@ -375,9 +443,12 @@ def save_configuration(user, data) -> dict[str, Any]:
 def public_config(user_id: int) -> dict[str, Any]:
     row = get_config(user_id)
     creds = credential_status(user_id)
+    missing = missing_configuration(user_id)
     if row is None:
         return {
             "configured": False,
+            "ready_to_start": not missing,
+            "missing": missing,
             "repo_owner": None,
             "repo_name": None,
             "repo_full_name": None,
@@ -392,6 +463,8 @@ def public_config(user_id: int) -> dict[str, Any]:
     owner = row["repo_owner"]
     return {
         "configured": True,
+        "ready_to_start": not missing,
+        "missing": missing,
         "repo_owner": owner,
         "repo_name": row["repo_name"],
         "repo_full_name": f"{owner}/{row['repo_name']}",
@@ -820,13 +893,13 @@ def _prepare_stale_sessions(user_id: int) -> None:
 
 def start_session(app, user) -> dict[str, Any]:
     user_id = int(user["id"])
+    missing = missing_configuration(user_id)
+    if missing:
+        labels = ", ".join(item["label"] for item in missing)
+        raise ConfigError(f"Konfigurasi belum lengkap: {labels}. Lengkapi terlebih dahulu di Settings.")
     config = get_config(user_id)
-    if config is None:
-        raise ConfigError("Lengkapi konfigurasi RDP terlebih dahulu.")
-    if _credential_row(user_id, "tailscale") is None:
-        raise ConfigError("Tailscale auth key belum disimpan.")
-    if resolve_github_token(user_id)[0] is None:
-        raise ConfigError("Token GitHub belum tersedia.")
+    if config is None:  # pragma: no cover - missing_configuration sudah mencakup kasus ini
+        raise ConfigError("Konfigurasi belum lengkap: simpan konfigurasi repository dan RDP di Settings.")
 
     _prepare_stale_sessions(user_id)
     _refresh_latest(user_id, force=True)

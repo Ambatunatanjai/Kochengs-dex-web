@@ -17,9 +17,11 @@
   </div>
 
   {% if current_user %}
-  <header class="site-header">
-    <div class="container header-inner">
-      <a class="brand" href="{{ url_for('dashboard.dashboard') }}" aria-label="{{ app_name }} dashboard">
+  <div class="app-shell">
+    <div class="nav-backdrop" data-nav-backdrop hidden></div>
+
+    <aside class="sidebar" data-nav aria-label="Navigasi utama">
+      <a class="brand sidebar-brand" href="{{ url_for('dashboard.dashboard') }}" aria-label="{{ app_name }} dashboard">
         <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="38" height="38">
         <span class="brand-text">
           <strong>{{ app_name }}</strong>
@@ -27,38 +29,108 @@
         </span>
       </a>
 
-      <button class="nav-toggle" type="button" data-nav-toggle aria-label="Buka navigasi" aria-expanded="false">
-        <span></span><span></span><span></span>
-      </button>
-
-      <nav class="main-nav" data-nav aria-label="Navigasi utama">
-        <a href="{{ url_for('dashboard.dashboard') }}" class="nav-link {{ 'is-active' if active_page == 'dashboard' }}">Dashboard</a>
-        <a href="{{ url_for('dashboard.repository_page') }}" class="nav-link {{ 'is-active' if active_page == 'repository' }}">My Repository</a>
-        <a href="{{ url_for('dashboard.settings') }}" class="nav-link {{ 'is-active' if active_page == 'settings' }}">Settings</a>
+      <nav class="sidebar-nav" aria-label="Menu">
+        <a href="{{ url_for('dashboard.dashboard') }}" class="nav-item {{ 'is-active' if active_page == 'dashboard' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
+          <span>Overview</span>
+        </a>
+        <a href="{{ url_for('dashboard.dashboard') }}#rdp" class="nav-item">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
+          <span>My RDP</span>
+        </a>
+        <a href="{{ url_for('dashboard.repository_page') }}" class="nav-item {{ 'is-active' if active_page == 'repository' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          <span>Repository</span>
+        </a>
+        <a href="{{ url_for('dashboard.monitor') }}" class="nav-item {{ 'is-active' if active_page == 'monitor' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>
+          <span>Live Monitor</span>
+        </a>
+        <a href="{{ url_for('dashboard.settings') }}#github" class="nav-item">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="7" cy="17" r="2.2"/></svg>
+          <span>Configuration</span>
+        </a>
+        <a href="{{ url_for('dashboard.repository_page') }}#activity" class="nav-item">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+          <span>Activity Logs</span>
+        </a>
+        <a href="{{ url_for('dashboard.settings') }}#account" class="nav-item">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c1.4-3.4 4-5 7-5s5.6 1.6 7 5"/></svg>
+          <span>Profile</span>
+        </a>
+        <a href="{{ url_for('dashboard.settings') }}" class="nav-item {{ 'is-active' if active_page == 'settings' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.4 5.4l1.8 1.8M16.8 16.8l1.8 1.8M18.6 5.4l-1.8 1.8M7.2 16.8l-1.8 1.8"/></svg>
+          <span>Settings</span>
+        </a>
       </nav>
 
-      <div class="user-menu">
-        <button class="user-button" type="button" data-user-toggle aria-haspopup="true" aria-expanded="false">
+      <div class="sidebar-foot">
+        <div class="user-menu">
+          <button class="user-button" type="button" data-user-toggle aria-haspopup="menu" aria-expanded="false">
+            {% if current_user['avatar_url'] %}
+            <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="34" height="34" referrerpolicy="no-referrer">
+            {% else %}
+            <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
+            {% endif %}
+            <span class="user-meta">
+              <strong>{{ current_user['name'] or current_user['login'] }}</strong>
+              <small>@{{ current_user['login'] }}</small>
+            </span>
+            <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M6 9l6 6 6-6"/></svg>
+          </button>
+          <div class="user-dropdown" data-user-dropdown role="menu" hidden>
+            <div class="dropdown-head">
+              <strong>{{ current_user['name'] or current_user['login'] }}</strong>
+              <small>@{{ current_user['login'] }}</small>
+            </div>
+            <a href="https://github.com/{{ current_user['login'] }}" target="_blank" rel="noopener noreferrer">Profil GitHub</a>
+            <a href="{{ url_for('dashboard.settings') }}#account">Akun &amp; keamanan</a>
+            <a href="{{ url_for('dashboard.settings') }}">Pengaturan</a>
+            <form method="post" action="{{ url_for('auth.logout') }}">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button type="submit" class="danger-link">Logout</button>
+            </form>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <div class="app-main">
+      <header class="mobile-topbar">
+        <button class="nav-toggle" type="button" data-nav-toggle aria-label="Buka navigasi" aria-expanded="false">
+          <span></span><span></span><span></span>
+        </button>
+        <a class="brand mobile-brand" href="{{ url_for('dashboard.dashboard') }}" aria-label="{{ app_name }} dashboard">
+          <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="30" height="30">
+          <strong>{{ app_name }}</strong>
+        </a>
+        <a class="mobile-profile-link" href="{{ url_for('dashboard.settings') }}#account" aria-label="Profile">
           {% if current_user['avatar_url'] %}
-          <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="34" height="34" referrerpolicy="no-referrer">
+          <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="32" height="32" referrerpolicy="no-referrer">
           {% else %}
           <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
           {% endif %}
-          <span class="user-meta">
-            <strong>{{ current_user['name'] or current_user['login'] }}</strong>
-            <small>@{{ current_user['login'] }}</small>
-          </span>
-          <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
-        </button>
-        <div class="user-dropdown" data-user-dropdown hidden>
-          <a href="{{ url_for('dashboard.settings') }}">Pengaturan akun</a>
-          <a href="{{ url_for('dashboard.dashboard') }}">RDP Control</a>
-          <form method="post" action="{{ url_for('auth.logout') }}">
-            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-            <button type="submit" class="danger-link">Logout</button>
-          </form>
-        </div>
-      </div>
+        </a>
+      </header>
+  {% else %}
+  <header class="public-header">
+    <div class="container public-header-inner">
+      <a class="brand" href="{{ url_for('dashboard.index') }}" aria-label="{{ app_name }}">
+        <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="36" height="36">
+        <span class="brand-text">
+          <strong>{{ app_name }}</strong>
+          <small>{{ app_tagline }}</small>
+        </span>
+      </a>
+      <nav class="public-nav" aria-label="Navigasi publik">
+        <a href="{{ url_for('dashboard.index') }}#tentang">Tentang</a>
+        <a href="{{ url_for('dashboard.index') }}#fitur">Fitur</a>
+        <a href="{{ url_for('dashboard.index') }}#cara-kerja">Cara Kerja</a>
+      </nav>
+      <a class="btn btn-github btn-sm" href="{{ url_for('auth.github_start') }}">
+        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 .5C5.65.5.5 5.65.5 12c0 5.08 3.29 9.39 7.86 10.91.58.11.79-.25.79-.55v-2.1c-3.2.7-3.87-1.36-3.87-1.36-.52-1.33-1.28-1.69-1.28-1.69 1.16.08 1.77 1.19 1.77 1.19 1.03 1.77 2.7 1.26 3.36.96.1-.75.4-1.26.73-1.55-2.55-.29-5.24-1.28-5.24-5.69 0-1.26.45-2.29 1.19-3.1-.12-.29-.52-1.46.11-3.05 0 0 .97-.31 3.18 1.18a11.1 11.1 0 0 1 5.79 0c2.2-1.49 3.17-1.18 3.17-1.18.63 1.59.23 2.76.11 3.05.74.81 1.19 1.84 1.19 3.1 0 4.42-2.69 5.4-5.24 5.69.41.36.78 1.06.78 2.13v3.17c0 .3.21.66.79.56A11.5 11.5 0 0 0 23.5 12C23.5 5.65 18.35.5 12 .5Z"/></svg>
+        Login with GitHub
+      </a>
     </div>
   </header>
   {% endif %}
@@ -79,8 +151,21 @@
   {% if current_user %}
   <footer class="site-footer">
     <div class="container footer-inner">
-      <span>© {{ app_name }} · {{ app_tagline }}</span>
+      <span class="footer-brand">Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's</span>
       <span class="footer-note">Sesi RDP hanya dapat diakses melalui tailnet Anda.</span>
+    </div>
+  </footer>
+    </div>
+  </div>
+  {% else %}
+  <footer class="site-footer public-footer">
+    <div class="container footer-inner">
+      <span class="footer-brand">Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's</span>
+      <nav class="footer-links" aria-label="Tautan footer">
+        <a href="{{ url_for('dashboard.index') }}#fitur">Fitur</a>
+        <a href="{{ url_for('dashboard.index') }}#cara-kerja">Cara Kerja</a>
+        <a href="{{ url_for('auth.github_start') }}">Login with GitHub</a>
+      </nav>
     </div>
   </footer>
   {% endif %}

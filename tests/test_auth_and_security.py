@@ -41,10 +41,42 @@ def test_api_requires_login(client):
     assert payload["login_required"] is True
 
 
-def test_root_redirects_anonymous_to_login(client):
+def test_root_shows_landing_for_anonymous(client):
+    response = client.get("/")
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Kochengsdex" in body
+    assert "Sahabat AI Nusantara" in body
+    assert "Login with GitHub" in body
+    assert "Pelajari Fitur" in body
+    assert "GitHub Integration" in body
+    assert "Automated RDP Provisioning" in body
+    assert "Multi-user Support" in body
+    assert "Tailscale Connection" in body
+    assert "Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's" in body
+
+
+def test_root_redirects_logged_in_user_to_dashboard(app, client):
+    login_client(app, client)
     response = client.get("/")
     assert response.status_code == 302
-    assert "/login" in response.headers["Location"]
+    assert "/dashboard" in response.headers["Location"]
+
+
+def test_dashboard_footer_exact_and_no_secrets(app, client, fake_github):
+    login_client(app, client)
+    body = client.get("/dashboard").get_data(as_text=True)
+    assert "Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's" in body
+    assert "data-user-dropdown" in body and "hidden" in body
+
+
+def test_css_hidden_attribute_always_wins():
+    from pathlib import Path
+
+    css = Path(__file__).resolve().parent.parent.joinpath("static/css/style.css").read_text(encoding="utf-8")
+    assert "[hidden] { display: none !important; }" in css
+    assert "@font-face" in css and "inter-var.woff2" in css
+    assert "prefers-reduced-motion" in css
 
 
 def test_csrf_is_required(app, client, fake_github):
@@ -114,6 +146,15 @@ def test_protected_pages_render(app, client, fake_github):
 
     dashboard = client.get("/dashboard").get_data(as_text=True)
     assert "alice/kochengsdex-rdp" in dashboard
+
+
+def test_dashboard_lists_specific_missing_configuration(app, client, fake_github):
+    login_client(app, client)
+    body = client.get("/dashboard").get_data(as_text=True)
+    assert "Konfigurasi belum lengkap — yang masih kurang:" in body
+    assert "Tailscale auth key" in body
+    assert "Langkah pertama Anda" in body
+    assert 'data-ready="false"' in body
 
 
 def test_status_payload_never_contains_secrets(app, client, fake_github):

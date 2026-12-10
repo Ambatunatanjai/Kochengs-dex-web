@@ -24,12 +24,21 @@ def _check(name: str, ok: bool, message: str) -> dict:
 
 
 def validate_auth_key(key: str, check_network: bool = True) -> dict:
+    """Validasi auth key.
+
+    ``valid`` hanya ditentukan oleh format/identitas kunci. Keterjangkauan
+    server Tailscale dilaporkan terpisah sebagai ``network_ok`` karena
+    kegagalan jaringan dari server panel bukan bukti kunci tidak valid —
+    kunci format-valid tetap boleh disimpan dan keanggotaan tailnet
+    diverifikasi saat runner bergabung pada workflow.
+    """
     key = (key or "").strip()
     checks: list[dict] = []
 
     if not key:
         return {
             "valid": False,
+            "network_ok": None,
             "checks": [_check("format", False, "Tailscale auth key belum diisi.")],
             "message": "Tailscale auth key belum diisi.",
         }
@@ -64,7 +73,9 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
     else:
         checks.append(_check("format", True, "Format auth key valid (tskey-auth-...)."))
 
+    network_ok: bool | None = None
     if check_network and not any(not item["ok"] for item in checks):
+        network_results = []
         for name, url, label in (
             ("control-plane", CONTROL_PLANE_URL, "Tailscale coordination server"),
             ("packages", PACKAGES_URL, "Server paket Tailscale"),
@@ -72,6 +83,7 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
             try:
                 response = requests.get(url, timeout=8, allow_redirects=True)
                 reachable = response.status_code < 500
+                network_results.append(reachable)
                 checks.append(
                     _check(
                         name,
@@ -81,6 +93,7 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
                     )
                 )
             except requests.RequestException:
+                network_results.append(False)
                 checks.append(
                     _check(
                         name,
@@ -88,9 +101,17 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
                         f"{label} tidak dapat dijangkau dari server ini.",
                     )
                 )
+        network_ok = all(network_results)
 
-    valid = bool(checks) and all(item["ok"] for item in checks) and checks[0]["ok"]
-    if valid:
+    format_ok = bool(checks) and checks[0]["ok"]
+    valid = format_ok
+    if valid and network_ok is False:
+        message = (
+            "Format auth key valid, tetapi server Tailscale tidak dapat dijangkau dari "
+            "server panel. Kunci tetap dapat disimpan; keanggotaan tailnet akan "
+            "diverifikasi saat sesi RDP dimulai."
+        )
+    elif valid:
         message = (
             "Auth key lolos validasi format dan server Tailscale dapat dijangkau. "
             "Verifikasi keanggotaan tailnet dilakukan saat sesi RDP dimulai."
@@ -99,4 +120,4 @@ def validate_auth_key(key: str, check_network: bool = True) -> dict:
         failed = next((item for item in checks if not item["ok"]), None)
         message = failed["message"] if failed else "Auth key tidak valid."
 
-    return {"valid": valid, "checks": checks, "message": message}
+    return {"valid": valid, "network_ok": network_ok, "checks": checks, "message": message}

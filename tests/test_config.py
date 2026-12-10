@@ -108,3 +108,90 @@ def test_status_limits_are_clamped(app, client, fake_github):
         response = client.get(path)
         assert response.status_code == 200, path
         assert response.get_json()["ok"] is True
+
+
+def test_missing_configuration_is_specific(app, client, fake_github):
+    user_id, _csrf = login_client(app, client)
+
+    with app.app_context():
+        before = rdp.public_config(user_id)
+        assert before["configured"] is False
+        assert before["ready_to_start"] is False
+        keys = {item["key"] for item in before["missing"]}
+        # Setelah login OAuth hanya tersisa Tailscale + config yang belum disimpan.
+        assert keys == {"tailscale", "repo_name", "rdp_username"}
+
+    assert save_config(client).status_code == 200
+
+    with app.app_context():
+        after = rdp.public_config(user_id)
+        assert after["configured"] is True
+        assert after["ready_to_start"] is True
+        assert after["missing"] == []
+
+    status = client.get("/api/status").get_json()
+    assert status["config"]["ready_to_start"] is True
+
+
+def test_start_reports_specific_missing_items(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+
+    with app.app_context():
+        db.execute(
+            "INSERT INTO rdp_configs (user_id, repo_owner, repo_name, repo_visibility, rdp_username, "
+            "password_ciphertext, password_generated, session_minutes, setup_state, created_at, updated_at) "
+            "VALUES (?, 'alice', 'kochengsdex-rdp', 'private', 'Kocheng', 'cipher', 0, 60, 'pending', ?, ?)",
+            (user_id, db.iso(), db.iso()),
+        )
+
+    response = client.post("/api/start", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 400
+    error = response.get_json()["error"]
+    assert "Konfigurasi belum lengkap" in error
+    assert "Tailscale auth key" in error
+
+
+def test_save_succeeds_even_when_tailscale_network_unreachable(app, client, fake_github, monkeypatch):
+    import requests
+
+    def failing_get(*args, **kwargs):
+        raise requests.ConnectionError("network unreachable")
+
+    monkeypatch.setattr("web.tailscale.requests.get", failing_get)
+
+    # Endpoint validasi tetap jujur: format valid, network_ok False.
+    _user_id, csrf = login_client(app, client)
+    validation = client.post(
+        "/api/validate/tailscale",
+        json={"tailscale_auth_key": "tskey-auth-test-key-1234567890"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert validation.status_code == 200
+    payload = validation.get_json()
+    assert payload["valid"] is True
+    assert payload["network_ok"] is False
+
+    # Penyimpanan tidak boleh gagal hanya karena jaringan server.
+    assert save_config(client).status_code == 200
+    status = client.get("/api/status").get_json()
+    assert status["config"]["ready_to_start"] is True
+
+
+def test_failed_save_does_not_partially_persist_credentials(app, client, fake_github, monkeypatch):
+    user_id, _csrf = login_client(app, client)
+    fake_github.login = "alice"
+    # Fixture fake_github men-stub validator Tailscale; kembalikan yang asli
+    # supaya format kunci API benar-benar ditolak pada tes ini.
+    monkeypatch.setattr("web.rdp.validate_auth_key", validate_auth_key)
+
+    response = save_config(
+        client,
+        github_token="ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+        tailscale_auth_key="tskey-api-not-an-auth-key",
+    )
+    assert response.status_code == 400
+
+    with app.app_context():
+        pat = db.query_one("SELECT 1 FROM credentials WHERE user_id = ? AND kind = 'github_pat'", (user_id,))
+        assert pat is None
+        assert db.query_one("SELECT 1 FROM rdp_configs WHERE user_id = ?", (user_id,)) is None

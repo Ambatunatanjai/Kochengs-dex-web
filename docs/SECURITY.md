@@ -157,6 +157,11 @@ Karena itu, auth key yang formatnya valid tetapi sudah kedaluwarsa/dicabut baru
 akan gagal saat sesi berjalan. Status workflow akan menunjukkan kegagalan
 tersebut.
 
+Keterjangkauan server Tailscale dari VPS bersifat informatif (`network_ok`):
+kunci yang formatnya valid tetap dapat disimpan walaupun panel sedang tidak
+dapat menjangkau control plane, supaya gangguan jaringan sesaat tidak
+menggagalkan penyimpanan seluruh konfigurasi.
+
 ## 12. Batasan dan rekomendasi
 
 - SQLite dan background thread cocok untuk single-node. Gunakan PostgreSQL,

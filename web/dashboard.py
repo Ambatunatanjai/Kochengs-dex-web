@@ -80,7 +80,7 @@ def api_errors(view: Callable) -> Callable:
 @bp.get("/")
 def index():
     if g.get("user") is None:
-        return redirect(url_for("auth.login"))
+        return render_template("landing.html", active_page="landing")
     return redirect(url_for("dashboard.dashboard"))
 
 
@@ -142,7 +142,7 @@ def monitor():
     return render_template(
         "monitor.html",
         session=session,
-        active_page="dashboard",
+        active_page="monitor",
     )
 
 

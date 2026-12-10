@@ -98,7 +98,7 @@ class Config:
 
     # --- Tampilan ---------------------------------------------------------
     APP_NAME = "Kochengsdex"
-    APP_TAGLINE = "RDP Control Panel"
+    APP_TAGLINE = "Sahabat AI Nusantara"
     SUPPORT_URL = os.getenv("SUPPORT_URL", "")
     BEHIND_PROXY_COUNT = env_int("BEHIND_PROXY_COUNT", 1)
 

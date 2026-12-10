@@ -26,7 +26,7 @@
       const list = document.createElement("ul");
       for (const check of result.checks) {
         const item = document.createElement("li");
-        item.className = check.ok ? "is-ok" : "is-error";
+        item.className = check.ok ? "is-ok" : result.valid ? "is-warn" : "is-error";
         item.textContent = check.message;
         list.appendChild(item);
       }
@@ -68,7 +68,10 @@
         body: { tailscale_auth_key: key },
       });
       renderResult("tailscale", result.valid ? "Auth key valid" : "Auth key bermasalah", result);
-      toast(result.message || "Validasi selesai.", result.valid ? "success" : "error");
+      toast(
+        result.message || "Validasi selesai.",
+        result.valid ? (result.network_ok === false ? "info" : "success") : "error"
+      );
     } catch (error) {
       renderResult("tailscale", "Validasi gagal", { message: error.message, valid: false });
       toast(error.message, "error");

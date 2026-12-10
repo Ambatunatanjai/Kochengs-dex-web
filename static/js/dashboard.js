@@ -46,8 +46,25 @@
     meter: document.querySelector("[data-session-meter]"),
   };
 
-  function configured() {
-    return root.dataset.configured === "true";
+  // Kesiapan START selalu diambil dari payload /api/status terbaru,
+  // bukan dari atribut render awal halaman. Atribut server hanya fallback
+  // sebelum respons pertama tiba, supaya halaman yang dibuka sebelum
+  // konfigurasi disimpan (atau dipulihkan dari cache browser) tidak
+  // menampilkan status konfigurasi yang sudah kedaluwarsa.
+  function readyToStart() {
+    const fromStatus = state.status?.config?.ready_to_start;
+    if (typeof fromStatus === "boolean") return fromStatus;
+    return root.dataset.ready === "true";
+  }
+
+  function missingItems() {
+    const items = state.status?.config?.missing;
+    return Array.isArray(items) ? items : [];
+  }
+
+  function missingSummary() {
+    const labels = missingItems().map((item) => item.label);
+    return labels.length ? labels.join(", ") : "konfigurasi RDP";
   }
 
   function session() {
@@ -56,6 +73,34 @@
 
   function isActive() {
     return Boolean(session()?.active);
+  }
+
+  function syncSetupCallout(config) {
+    if (typeof config.ready_to_start === "boolean") {
+      root.dataset.ready = String(config.ready_to_start);
+    }
+    if (typeof config.configured === "boolean") {
+      root.dataset.configured = String(config.configured);
+    }
+    const missing = Array.isArray(config.missing) ? config.missing : [];
+    const callout = document.querySelector("[data-setup-callout]");
+    const onboarding = document.querySelector("[data-onboarding]");
+    if (callout) {
+      callout.hidden = missing.length === 0;
+      if (onboarding) onboarding.hidden = missing.length === 0;
+      const list = callout.querySelector("[data-missing-list]");
+      if (list && missing.length) {
+        list.innerHTML = "";
+        for (const item of missing) {
+          const li = document.createElement("li");
+          const link = document.createElement("a");
+          link.href = `/settings${item.href || ""}`;
+          link.textContent = item.label;
+          li.appendChild(link);
+          list.appendChild(li);
+        }
+      }
+    }
   }
 
   function renderStatus(data) {
@@ -85,12 +130,15 @@
     renderRepository(data.config || {});
     renderSessionMeta(current, data.config || {});
 
-    const canStart = configured() && !active && !state.busy;
-    const canStop = configured() && active && !state.busy;
-    const canRestart = configured() && !state.busy && current?.status !== "provisioning";
+    const ready = readyToStart();
+    const canStart = !active && !state.busy;
+    const canStop = active && !state.busy;
+    const canRestart = ready && !state.busy && current?.status !== "provisioning";
     if (el.startBtn) el.startBtn.disabled = !canStart;
     if (el.stopBtn) el.stopBtn.disabled = !canStop;
     if (el.restartBtn) el.restartBtn.disabled = !canRestart;
+
+    syncSetupCallout(data.config || {});
 
     if (el.workflowLink) {
       show(el.workflowLink, Boolean(current && current.workflow_url));
@@ -98,8 +146,8 @@
     }
 
     if (el.actionHint) {
-      el.actionHint.textContent = !configured()
-        ? "Lengkapi konfigurasi di Settings sebelum menjalankan sesi."
+      el.actionHint.textContent = !ready
+        ? `Konfigurasi belum lengkap: ${missingSummary()}. Lengkapi di Settings.`
         : active
           ? "STOP mengirim permintaan ke GitHub dan menunggu konfirmasi sebelum sesi dinyatakan berhenti."
           : "START membuat repository privat (jika belum ada), mengatur secrets, lalu menjalankan workflow.";
@@ -356,8 +404,12 @@
     }
   }
 
-  async function runAction(action) {
+  async function runAction(action, button) {
     if (state.busy) return;
+    if ((action === "start" || action === "restart") && !readyToStart()) {
+      toast(`Konfigurasi belum lengkap: ${missingSummary()}. Lengkapi dulu di Settings.`, "error");
+      return;
+    }
     const confirmed = await confirmAction({
       title:
         action === "start" ? "Mulai sesi RDP?" : action === "stop" ? "Hentikan sesi RDP?" : "Restart sesi RDP?",
@@ -373,6 +425,12 @@
     if (!confirmed) return;
 
     state.busy = true;
+    const originalLabel = button?.dataset.label || button?.textContent || "";
+    if (button) {
+      button.dataset.label = originalLabel;
+      button.textContent = "Memproses…";
+      button.setAttribute("aria-busy", "true");
+    }
     renderStatus(state.status || { config: {}, phases: [], activity: [] });
     try {
       const data = await api(`/api/${action}`, { method: "POST" });
@@ -384,6 +442,10 @@
       toast(error.message, "error");
     } finally {
       state.busy = false;
+      if (button) {
+        button.textContent = button.dataset.label || originalLabel;
+        button.removeAttribute("aria-busy");
+      }
       if (state.status) renderStatus(state.status);
     }
   }
@@ -462,9 +524,9 @@
   }
 
   function bind() {
-    el.startBtn?.addEventListener("click", () => runAction("start"));
-    el.stopBtn?.addEventListener("click", () => runAction("stop"));
-    el.restartBtn?.addEventListener("click", () => runAction("restart"));
+    el.startBtn?.addEventListener("click", (event) => runAction("start", event.currentTarget));
+    el.stopBtn?.addEventListener("click", (event) => runAction("stop", event.currentTarget));
+    el.restartBtn?.addEventListener("click", (event) => runAction("restart", event.currentTarget));
     el.logPause?.addEventListener("click", () => {
       state.logPaused = !state.logPaused;
       el.logPause.dataset.active = state.logPaused ? "true" : "false";
