@@ -79,6 +79,22 @@ class Config:
     GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
     GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
 
+    # --- Google OAuth (opsional; aktif bila client id+secret diisi) ----------
+    GOOGLE_CLIENT_ID = os.getenv("GOOGLE_CLIENT_ID", "")
+    GOOGLE_CLIENT_SECRET = os.getenv("GOOGLE_CLIENT_SECRET", "")
+    GOOGLE_OAUTH_CALLBACK_URL = os.getenv("GOOGLE_OAUTH_CALLBACK_URL", "")
+    GOOGLE_AUTHORIZE_URL = "https://accounts.google.com/o/oauth2/v2/auth"
+    GOOGLE_TOKEN_URL = "https://oauth2.googleapis.com/token"
+    GOOGLE_JWKS_URL = "https://www.googleapis.com/oauth2/v3/certs"
+    GOOGLE_ISSUER = "https://accounts.google.com"
+    GOOGLE_OAUTH_SCOPES = "openid email profile"
+
+    # --- Administrasi ---------------------------------------------------------
+    # SUPERADMIN permanen berdasarkan email yang tetap. Email ini tidak
+    # dapat diubah lewat UI; role superadmin hanya diberikan pada akun
+    # yang email terverifikasinya persis sama (case-insensitive).
+    SUPERADMIN_EMAIL = os.getenv("SUPERADMIN_EMAIL", "kentuki" "meme@gmail.com").strip().lower()  # akun tetap
+
     # --- Penyimpanan -------------------------------------------------------
     DATABASE_PATH = _database_path(os.getenv("DATABASE_PATH"))
     MIGRATIONS_DIR = str(BASE_DIR / "database" / "migrations")

@@ -57,9 +57,14 @@
 
     <label class="field">
       <span class="field-label">Personal Access Token <em>opsional</em></span>
-      <input type="password" name="github_token" data-github-token
-             placeholder="{{ 'Tersimpan — isi hanya untuk mengganti' if config.credentials.pat_saved else 'ghp_… atau github_pat_…' }}"
-             autocomplete="new-password" spellcheck="false">
+      <span class="password-field">
+        <input type="password" name="github_token" id="settings-github-token" data-github-token
+               placeholder="{{ 'Tersimpan — isi hanya untuk mengganti' if config.credentials.pat_saved else 'ghp_… atau github_pat_…' }}"
+               autocomplete="new-password" spellcheck="false">
+        <button class="icon-btn" type="button" data-toggle-password="settings-github-token" aria-pressed="false" aria-label="Tampilkan token" title="Tampilkan token">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7"/></svg>
+        </button>
+      </span>
       <span class="field-help">
         Kosongkan untuk memakai OAuth GitHub yang sedang login. Token hanya dipakai server.
         {% if config.credentials.pat_login %}Token terakhir: @{{ config.credentials.pat_login }}.{% endif %}

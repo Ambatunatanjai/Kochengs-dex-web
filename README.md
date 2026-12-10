@@ -103,6 +103,11 @@ SECRET_KEY=...
 ENCRYPTION_KEY=...
 GITHUB_CLIENT_ID=...
 GITHUB_CLIENT_SECRET=...
+# Opsional (login Google). Redirect URI yang didaftarkan:
+# https://panel.contoh.com/auth/google/callback
+GOOGLE_CLIENT_ID=
+GOOGLE_CLIENT_SECRET=
+SUPERADMIN_EMAIL=kentukimeme@gmail.com
 SESSION_COOKIE_SECURE=0
 RATELIMIT_ENABLED=1
 DATABASE_PATH=./database/kochengsdex.sqlite3
@@ -180,6 +185,13 @@ Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
 | POST | `/api/restart` | stop terkonfirmasi lalu start baru |
 | POST | `/api/repository/sync` | unggah ulang file proyek |
 | POST | `/api/auth/revoke-sessions` | logout semua sesi login lain |
+
+Autentikasi tambahan: `GET /auth/google` + `/auth/google/callback` (Google
+OAuth, opsional via `GOOGLE_CLIENT_ID/SECRET`). Pengguna Google wajib
+menghubungkan GitHub di `/connect-github` (OAuth mode link pada callback
+GitHub yang sama, atau PAT tervalidasi) sebelum fitur utama terbuka.
+Dashboard admin khusus (role admin/superadmin) tersedia di `/admin`,
+`/admin/users`, `/admin/admins` (khusus superadmin), dan `/admin/audit`.
 
 ## Pengujian
 

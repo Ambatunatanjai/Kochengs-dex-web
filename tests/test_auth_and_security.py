@@ -58,7 +58,7 @@ def test_root_shows_landing_for_anonymous(client):
     assert "Automated RDP Provisioning" in body
     assert "Multi-user Support" in body
     assert "Tailscale Connection" in body
-    assert "Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's" in body
+    assert "Dikembangkan bersama Kocheng's | Sahabat AI Nusantara" in body
 
 
 def test_root_redirects_logged_in_user_to_dashboard(app, client):
@@ -71,7 +71,7 @@ def test_root_redirects_logged_in_user_to_dashboard(app, client):
 def test_dashboard_footer_exact_and_no_secrets(app, client, fake_github):
     login_client(app, client)
     body = client.get("/dashboard").get_data(as_text=True)
-    assert "Kochengdex | Sahabat Ai Nusantara | Dikembangkan bersama Kocheng's" in body
+    assert "Dikembangkan bersama Kocheng's | Sahabat AI Nusantara" in body
     assert "data-user-dropdown" in body and "hidden" in body
 
 

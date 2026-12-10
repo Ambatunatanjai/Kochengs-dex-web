@@ -1,0 +1,73 @@
+{% extends "base.html" %}
+{% block title %}Kelola Pengguna{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Administration</span>
+    <h1>Kelola Pengguna</h1>
+    <p class="page-sub">{{ total }} pengguna sesuai filter. Klik pengguna untuk detail, ban, dan unban.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="{{ url_for('admin.dashboard') }}">Overview</a>
+    <a class="btn btn-ghost" href="{{ url_for('admin.admins') }}">Kelola admin</a>
+  </div>
+</div>
+
+<form method="get" class="card admin-filters">
+  <label class="field"><span class="field-label">Cari</span>
+    <input type="search" name="q" value="{{ filters.q }}" placeholder="Nama, email, username, atau ID">
+  </label>
+  <label class="field"><span class="field-label">Status</span>
+    <select name="status">
+      <option value="" {% if not filters.status %}selected{% endif %}>Semua status</option>
+      <option value="active" {% if filters.status == 'active' %}selected{% endif %}>Aktif</option>
+      <option value="banned" {% if filters.status == 'banned' %}selected{% endif %}>Dibanned</option>
+    </select>
+  </label>
+  <label class="field"><span class="field-label">Role</span>
+    <select name="role">
+      <option value="" {% if not filters.role %}selected{% endif %}>Semua role</option>
+      <option value="user" {% if filters.role == 'user' %}selected{% endif %}>User</option>
+      <option value="admin" {% if filters.role == 'admin' %}selected{% endif %}>Admin</option>
+      <option value="superadmin" {% if filters.role == 'superadmin' %}selected{% endif %}>Superadmin</option>
+    </select>
+  </label>
+  <button class="btn btn-primary" type="submit">Terapkan</button>
+</form>
+
+<section class="card">
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>ID</th><th>Pengguna</th><th>Email</th><th>Metode</th><th>GitHub</th><th>Role</th><th>Status</th><th>Terdaftar</th><th></th></tr></thead>
+      <tbody>
+        {% for u in users %}
+        <tr>
+          <td class="mono">#{{ u.id }}</td>
+          <td><strong>{{ u.name or u.login or '—' }}</strong><br><small>@{{ u.login or '—' }}</small></td>
+          <td>{{ u.email or '—' }}</td>
+          <td>{{ u.auth_method }}</td>
+          <td><span class="badge" data-tone="{{ 'ok' if u.github_connected else 'idle' }}">{{ 'Terhubung' if u.github_connected else 'Belum' }}</span></td>
+          <td><span class="badge" data-tone="{{ 'warn' if u.effective_role == 'superadmin' else 'active' if u.effective_role == 'admin' else 'idle' }}">{{ u.effective_role }}</span></td>
+          <td><span class="badge" data-tone="{{ 'error' if u.status == 'banned' else 'ok' }}">{{ u.status }}</span></td>
+          <td>{{ u.created_at|human_dt }}</td>
+          <td><a class="btn btn-link" href="{{ url_for('admin.user_detail', user_id=u.id) }}">Detail</a></td>
+        </tr>
+        {% else %}
+        <tr><td colspan="9">Tidak ada pengguna yang cocok dengan filter.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% if pages > 1 %}
+  <nav class="admin-pager" aria-label="Halaman">
+    {% for p in range(1, pages + 1) %}
+      {% if p == page %}<strong>{{ p }}</strong>
+      {% else %}<a class="btn btn-link" href="{{ url_for('admin.users', q=filters.q, status=filters.status, role=filters.role, page=p) }}">{{ p }}</a>{% endif %}
+    {% endfor %}
+  </nav>
+  {% endif %}
+</section>
+<script src="{{ url_for('static', filename='js/admin.js', v=asset_version) }}" defer></script>
+{% endblock %}

@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Hubungkan GitHub{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Koneksi GitHub wajib</span>
+    <h1>Hubungkan akun GitHub Anda</h1>
+    <p class="page-sub">
+      Anda masuk dengan Google. Kochengsdex menjalankan sesi RDP di repository
+      GitHub milik Anda, jadi panel membutuhkan koneksi GitHub — melalui OAuth
+      (disarankan) atau Personal Access Token — sebelum fitur utama dapat digunakan.
+      Hingga terhubung, akses Anda dibatasi pada halaman ini dan logout.
+    </p>
+  </div>
+</div>
+
+{% if already_connected %}
+<section class="callout callout-accent">
+  <div>
+    <strong>GitHub sudah terhubung.</strong>
+    <p>
+      {% if oauth_login %}OAuth: @{{ oauth_login }}. {% endif %}
+      {% if pat_login %}PAT: @{{ pat_login }}. {% endif %}
+      Anda dapat langsung membuka dashboard.
+    </p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('dashboard.dashboard') }}">Buka dashboard</a>
+</section>
+{% endif %}
+
+<section class="dashboard-grid">
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Opsi utama</span>
+        <h2>Hubungkan dengan GitHub OAuth</h2>
+      </div>
+      <span class="badge" data-tone="{{ 'ok' if oauth_login else 'idle' }}">{{ 'Terhubung' if oauth_login else 'Belum' }}</span>
+    </div>
+    <p class="control-note">
+      Masuk dengan akun GitHub Anda dan setujui akses repository. Token OAuth
+      disimpan terenkripsi di server dan tidak pernah ditampilkan kembali.
+    </p>
+    {% if oauth_login %}
+    <p class="inline-hint">Terhubung sebagai @{{ oauth_login }}.</p>
+    {% elif oauth_configured %}
+    <a class="btn btn-primary" href="{{ url_for('auth.github_start', link='1') }}">Hubungkan dengan GitHub</a>
+    {% else %}
+    <div class="alert alert-warning">GitHub OAuth belum dikonfigurasi administrator. Gunakan opsi Personal Access Token di samping.</div>
+    {% endif %}
+  </article>
+
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Alternatif</span>
+        <h2>Personal Access Token</h2>
+      </div>
+      <span class="badge" data-tone="{{ 'ok' if pat_login else 'idle' }}">{{ 'Tersimpan' if pat_login else 'Belum ada' }}</span>
+    </div>
+    <form method="post" action="{{ url_for('auth.connect_github_pat') }}" class="form-section">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field">
+        <span class="field-label">GitHub Personal Access Token</span>
+        <span class="password-field">
+          <input type="password" name="github_token" id="connect-pat" required
+                 placeholder="ghp_… atau github_pat_…" autocomplete="new-password" spellcheck="false">
+          <button class="icon-btn" type="button" data-toggle-password="connect-pat" aria-pressed="false" aria-label="Tampilkan token" title="Tampilkan token">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7"/></svg>
+          </button>
+        </span>
+        <span class="field-help">
+          Classic PAT membutuhkan scope <code>repo</code> dan <code>workflow</code>.
+          Token divalidasi ke GitHub API, disimpan terenkripsi, dan tidak pernah
+          ditampilkan kembali setelah disimpan.
+          {% if pat_login %}Token terakhir terhubung sebagai @{{ pat_login }} — isi form ini hanya untuk mengganti.{% endif %}
+        </span>
+      </label>
+      <p class="inline-hint">Jangan pernah membagikan token Anda kepada siapa pun.</p>
+      <button class="btn btn-ghost" type="submit">Validasi &amp; hubungkan token</button>
+    </form>
+  </article>
+</section>
+{% endblock %}

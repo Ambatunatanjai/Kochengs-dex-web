@@ -13,7 +13,6 @@ from __future__ import annotations
 from pathlib import Path
 
 from conftest import login_client, save_config
-
 from test_provisioning import FULL_NAME, PASSWORD, start
 
 ROOT = Path(__file__).resolve().parent.parent

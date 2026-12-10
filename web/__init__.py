@@ -73,10 +73,12 @@ def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
     db.init_app(app)
     security.init_app(app)
 
-    from . import auth, dashboard, health
+    from . import admin, auth, dashboard, google_auth, health
 
     app.register_blueprint(auth.bp)
+    app.register_blueprint(google_auth.bp)
     app.register_blueprint(dashboard.bp)
+    app.register_blueprint(admin.bp)
     app.register_blueprint(health.bp)
 
     with app.app_context():
@@ -106,6 +108,8 @@ def _register_context(app: Flask) -> None:
         "js/settings.js",
         "js/repository.js",
         "js/monitor.js",
+        "js/landing.js",
+        "js/admin.js",
         "images/logo.svg",
     ):
         asset_path = Path(app.static_folder or "") / relative
@@ -117,14 +121,27 @@ def _register_context(app: Flask) -> None:
 
     @app.context_processor
     def inject_globals():
+        current_role = None
+        announcement = ""
+        if g.get("user") is not None:
+            current_role = security.user_role(g.get("user"))
+        try:
+            row = db.query_one("SELECT value FROM app_settings WHERE key = 'announcement'")
+            announcement = str(row["value"] or "") if row else ""
+        except Exception:
+            announcement = ""
         return {
             "current_user": g.get("user"),
+            "current_role": current_role,
+            "announcement": announcement,
+            "current_year": datetime.now(timezone.utc).year,
             "asset_version": asset_version,
             "build_version": app.config.get("BUILD_FINGERPRINT", ""),
             "app_name": app.config.get("APP_NAME", "Kochengsdex"),
             "app_tagline": app.config.get("APP_TAGLINE", "RDP Control Panel"),
             "support_url": app.config.get("SUPPORT_URL", ""),
             "oauth_enabled": bool(app.config.get("GITHUB_CLIENT_ID") and app.config.get("GITHUB_CLIENT_SECRET")),
+            "google_oauth_enabled": bool(app.config.get("GOOGLE_CLIENT_ID") and app.config.get("GOOGLE_CLIENT_SECRET")),
             "max_session_minutes": app.config.get("MAX_SESSION_MINUTES", 355),
             "default_session_minutes": app.config.get("DEFAULT_SESSION_MINUTES", 350),
         }

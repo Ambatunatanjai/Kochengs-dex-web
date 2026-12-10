@@ -26,8 +26,66 @@ PUBLIC_ENDPOINTS = {
     "auth.login",
     "auth.github_start",
     "auth.github_callback",
+    "google_auth.google_start",
+    "google_auth.google_callback",
     "health.health",
 }
+
+# Endpoint yang tetap boleh diakses pengguna Google yang belum
+# menghubungkan GitHub: halaman koneksi itu sendiri, alur OAuth link,
+# logout, dan aset/health. Selain itu akses dibatasi ke halaman koneksi
+# (tanpa redirect loop karena halaman koneksinya sendiri diizinkan).
+GITHUB_GATE_ALLOWED = {
+    "static",
+    "health.health",
+    "auth.logout",
+    "auth.connect_github",
+    "auth.connect_github_pat",
+    "auth.github_start",
+    "auth.github_callback",
+}
+
+
+def _row_get(row, key, default=None):
+    try:
+        keys = row.keys()  # sqlite3.Row
+    except Exception:
+        return default
+    return row[key] if key in keys else default
+
+
+def user_role(user) -> str | None:
+    """Role efektif pengguna. SUPERADMIN ditentukan dari email akun tetap
+    di server (config), bukan dari input frontend."""
+    if user is None:
+        return None
+    email = str(_row_get(user, "email", "") or "").strip().lower()
+    configured = str(current_app.config.get("SUPERADMIN_EMAIL", "") or "").strip().lower()
+    if configured and email and email == configured:
+        return "superadmin"
+    role = str(_row_get(user, "role", "user") or "user").strip().lower()
+    return role if role in {"user", "admin", "superadmin"} else "user"
+
+
+def sync_superadmin_role(user_id: int, email: str | None) -> None:
+    configured = str(current_app.config.get("SUPERADMIN_EMAIL", "") or "").strip().lower()
+    if configured and email and str(email).strip().lower() == configured:
+        db.execute(
+            "UPDATE users SET role = 'superadmin' WHERE id = ? AND role != 'superadmin'",
+            (user_id,),
+        )
+
+
+def has_github_credential(user_id: int) -> bool:
+    row = db.query_one(
+        "SELECT 1 AS ok FROM credentials WHERE user_id = ? AND kind IN ('github_oauth', 'github_pat') LIMIT 1",
+        (user_id,),
+    )
+    return row is not None
+
+
+def is_banned(user) -> bool:
+    return str(_row_get(user, "status", "active") or "active").lower() == "banned"
 CSRF_SESSION_KEY = "_csrf_token"
 
 
@@ -73,6 +131,24 @@ def _load_authenticated_user() -> None:
     if user is None:
         _clean_session()
         return
+
+    if is_banned(user):
+        # Akun dibanned: cabut semua sesi aktifnya segera, jangan muat
+        # pengguna ke konteks request. Penanda sesi dipakai halaman login
+        # untuk menampilkan pemberitahuan pembatasan yang jujur.
+        db.execute(
+            "UPDATE auth_sessions SET revoked_at = ? WHERE user_id = ? AND revoked_at IS NULL",
+            (db.iso(), user_id),
+        )
+        _clean_session()
+        session["account_banned"] = "1"
+        return
+
+    # Sinkronkan role tersimpan untuk akun SUPERADMIN tetap agar kolom
+    # role selalu konsisten dengan role efektif (termasuk akun lama yang
+    # dibuat sebelum fitur ini ada).
+    if user_role(user) == "superadmin" and str(_row_get(user, "role", "") or "") != "superadmin":
+        sync_superadmin_role(user_id, _row_get(user, "email", ""))
 
     g.user = user
     g.auth_session = auth_session
@@ -124,9 +200,36 @@ def _security_headers(response):
     return response
 
 
+def _enforce_github_connection():
+    """Pengguna Google wajib menghubungkan GitHub (OAuth/PAT) sebelum
+    memakai fitur utama. Pengguna GitHub tidak terkena aturan ini."""
+    user = g.get("user")
+    if user is None:
+        return None
+    if str(_row_get(user, "auth_method", "github") or "github").lower() != "google":
+        return None
+    if request.endpoint is None or request.endpoint in GITHUB_GATE_ALLOWED:
+        return None
+    if has_github_credential(int(user["id"])):
+        return None
+    if is_api_request():
+        return (
+            jsonify(
+                {
+                    "ok": False,
+                    "error": "Akun Google Anda belum menghubungkan GitHub. Hubungkan GitHub terlebih dahulu untuk menggunakan fitur ini.",
+                    "github_required": True,
+                }
+            ),
+            403,
+        )
+    return redirect(url_for("auth.connect_github"))
+
+
 def init_app(app) -> None:
     app.before_request(_load_authenticated_user)
     app.before_request(_check_csrf)
+    app.before_request(_enforce_github_connection)
     app.after_request(_security_headers)
     app.jinja_env.globals["csrf_token"] = csrf_token
     app.jinja_env.globals["current_path"] = lambda: request.path

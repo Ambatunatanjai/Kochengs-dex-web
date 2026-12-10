@@ -1,0 +1,65 @@
+{% extends "base.html" %}
+{% block title %}Kelola Admin{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Administration</span>
+    <h1>Kelola Admin</h1>
+    <p class="page-sub">SUPERADMIN adalah akun tetap dan tidak dapat dihapus atau diturunkan oleh siapa pun. Hanya SUPERADMIN yang dapat menambah atau menghapus admin.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="{{ url_for('admin.dashboard') }}">Overview</a>
+    <a class="btn btn-ghost" href="{{ url_for('admin.users') }}">Pengguna</a>
+  </div>
+</div>
+
+{% if is_superadmin %}
+<section class="card">
+  <div class="card-head"><div><span class="card-kicker">Tambah admin</span><h2>Promosikan pengguna terdaftar</h2></div></div>
+  <form method="post" action="{{ url_for('admin.admin_add') }}" class="admin-inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <label class="field">
+      <span class="field-label">Email pengguna terdaftar</span>
+      <input type="email" name="email" required placeholder="nama@contoh.com" autocomplete="off">
+    </label>
+    <button class="btn btn-primary" type="submit">Jadikan admin</button>
+  </form>
+  <p class="inline-hint">Pengguna harus sudah pernah login sekali agar emailnya terdaftar.</p>
+</section>
+{% endif %}
+
+<section class="card">
+  <div class="card-head"><div><span class="card-kicker">Daftar</span><h2>Semua admin</h2></div></div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>ID</th><th>Pengguna</th><th>Email</th><th>Role</th><th>Status</th><th></th></tr></thead>
+      <tbody>
+        {% for u in admins %}
+        <tr>
+          <td class="mono">#{{ u.id }}</td>
+          <td><strong>{{ u.name or u.login or '—' }}</strong><br><small>@{{ u.login or '—' }}</small></td>
+          <td>{{ u.email or '—' }}</td>
+          <td><span class="badge" data-tone="{{ 'warn' if u.effective_role == 'superadmin' else 'active' }}">{{ u.effective_role }}</span></td>
+          <td><span class="badge" data-tone="{{ 'error' if u.status == 'banned' else 'ok' }}">{{ u.status }}</span></td>
+          <td>
+            {% if is_superadmin and u.effective_role == 'admin' %}
+            <form method="post" action="{{ url_for('admin.admin_remove', user_id=u.id) }}" data-confirm="Hapus peran admin dari pengguna ini? Akunnya tetap ada sebagai user biasa.">
+              <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+              <button class="btn btn-danger" type="submit">Hapus admin</button>
+            </form>
+            {% elif u.effective_role == 'superadmin' %}
+            <span class="inline-hint">Permanen</span>
+            {% endif %}
+          </td>
+        </tr>
+        {% else %}
+        <tr><td colspan="6">Belum ada admin.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+<script src="{{ url_for('static', filename='js/admin.js', v=asset_version) }}" defer></script>
+{% endblock %}

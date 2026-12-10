@@ -311,7 +311,25 @@
     });
   }
 
-  document.addEventListener("DOMContentLoaded", initShell);
+  function initPasswordToggles() {
+    document.querySelectorAll("[data-toggle-password]").forEach((button) => {
+      const input = document.getElementById(button.dataset.togglePassword);
+      if (!input) return;
+      button.addEventListener("click", () => {
+        const show = input.type === "password";
+        input.type = show ? "text" : "password";
+        button.setAttribute("aria-pressed", String(show));
+        const label = show ? "Sembunyikan token" : "Tampilkan token";
+        button.setAttribute("aria-label", label);
+        button.title = label;
+      });
+    });
+  }
+
+  document.addEventListener("DOMContentLoaded", () => {
+    initShell();
+    initPasswordToggles();
+  });
 
   window.KDS = {
     api,

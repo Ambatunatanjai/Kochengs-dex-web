@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Detail Pengguna{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Kembali ke <a href="{{ url_for('admin.users') }}">daftar pengguna</a></span>
+    <h1>{{ target.name or target.login or 'Pengguna' }}</h1>
+    <p class="page-sub">Detail akun, status koneksi GitHub, dan batasan akses.</p>
+  </div>
+  <div class="page-actions">
+    <span class="badge" data-tone="{{ 'error' if target.status == 'banned' else 'ok' }}">{{ target.status }}</span>
+    <span class="badge" data-tone="{{ 'warn' if target_role == 'superadmin' else 'active' if target_role == 'admin' else 'idle' }}">{{ target_role }}</span>
+  </div>
+</div>
+
+<section class="dashboard-grid">
+  <article class="card">
+    <div class="card-head"><div><span class="card-kicker">Profil</span><h2>Informasi akun</h2></div></div>
+    <dl class="mini-grid">
+      <div><dt>User ID</dt><dd class="mono">#{{ target.id }}</dd></div>
+      <div><dt>Username</dt><dd>@{{ target.login or '—' }}</dd></div>
+      <div><dt>Nama</dt><dd>{{ target.name or '—' }}</dd></div>
+      <div><dt>Email</dt><dd>{{ target.email or '—' }}</dd></div>
+      <div><dt>Metode login utama</dt><dd>{{ target.auth_method }}</dd></div>
+      <div><dt>Google terhubung</dt><dd>{{ 'Ya' if target.google_sub else 'Tidak' }}</dd></div>
+      <div><dt>GitHub Login</dt><dd>{{ target.github_login or ('@' ~ target.login if target.github_login is none and 'github_oauth' in creds_kinds else '—') }}</dd></div>
+      <div><dt>Kredensial GitHub</dt><dd>{{ creds_kinds|join(', ') or 'Belum terhubung' }}</dd></div>
+      <div><dt>Terdaftar</dt><dd>{{ target.created_at|human_dt }}</dd></div>
+      <div><dt>Login terakhir</dt><dd>{{ target.last_login_at|human_dt }}</dd></div>
+      {% if target.status == 'banned' %}
+      <div><dt>Dibanned pada</dt><dd>{{ target.banned_at|human_dt }}</dd></div>
+      <div><dt>Oleh</dt><dd>{{ banned_by_label or '—' }}</dd></div>
+      <div class="span-2"><dt>Alasan ban terakhir</dt><dd>{{ target.ban_reason or '—' }}</dd></div>
+      {% endif %}
+    </dl>
+  </article>
+
+  <article class="card">
+    <div class="card-head"><div><span class="card-kicker">Akses</span><h2>Ban / unban</h2></div></div>
+    {% if target_role == 'superadmin' %}
+    <p class="control-note">Akun SUPERADMIN tidak dapat dibanned atau diubah statusnya oleh admin mana pun.</p>
+    {% elif target.status == 'banned' %}
+    <p class="control-note">Akun ini dibanned dan semua sesinya telah dicabut. Unban mengembalikan akses; riwayat ban tetap tersimpan di audit log.</p>
+    <form method="post" action="{{ url_for('admin.user_unban', user_id=target.id) }}" data-confirm="Unban pengguna ini? Aksesnya akan kembali aktif.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <button class="btn btn-primary" type="submit">Unban pengguna</button>
+    </form>
+    {% else %}
+    <p class="control-note">Ban mencabut semua sesi aktif dan menahan login utama hingga di-unban. Data pengguna tidak dihapus.</p>
+    <form method="post" action="{{ url_for('admin.user_ban', user_id=target.id) }}" class="form-section" data-confirm="Ban pengguna ini? Semua sesinya akan dicabut sekarang.">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field">
+        <span class="field-label">Alasan ban <em>wajib, tersimpan di audit log</em></span>
+        <textarea name="reason" rows="3" maxlength="500" required placeholder="Tuliskan alasan pembatasan akun…"></textarea>
+      </label>
+      <button class="btn btn-danger" type="submit">Ban pengguna</button>
+    </form>
+    {% endif %}
+    <p class="inline-hint">Aturan backend: ADMIN hanya dapat mem-ban/unban pengguna biasa. Akun ADMIN hanya dapat ditangani SUPERADMIN.</p>
+  </article>
+</section>
+
+<section class="dashboard-grid">
+  <article class="card">
+    <div class="card-head"><div><span class="card-kicker">Activity</span><h2>Aktivitas pengguna</h2></div></div>
+    <ul class="timeline">
+      {% for item in activity %}
+      <li class="timeline-item" data-level="{{ item.level }}"><span class="timeline-dot"></span>
+        <div><p>{{ item.message }}</p><small>{{ item.created_at|human_dt }} · {{ item.source }}</small></div></li>
+      {% else %}<li class="timeline-empty">Belum ada aktivitas.</li>{% endfor %}
+    </ul>
+  </article>
+  <article class="card">
+    <div class="card-head"><div><span class="card-kicker">Audit</span><h2>Riwayat tindakan admin pada pengguna ini</h2></div></div>
+    <ul class="timeline">
+      {% for item in audit %}
+      <li class="timeline-item" data-level="{{ 'success' if item.success else 'error' }}"><span class="timeline-dot"></span>
+        <div><p>{{ item.action }} — {{ item.detail or '—' }}</p><small>{{ item.created_at|human_dt }} · oleh {{ item.actor_label }}</small></div></li>
+      {% else %}<li class="timeline-empty">Belum ada tindakan admin tercatat untuk pengguna ini.</li>{% endfor %}
+    </ul>
+  </article>
+</section>
+<script src="{{ url_for('static', filename='js/admin.js', v=asset_version) }}" defer></script>
+{% endblock %}

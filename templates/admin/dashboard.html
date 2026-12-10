@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Admin Dashboard{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Administration</span>
+    <h1>Admin Dashboard</h1>
+    <p class="page-sub">Ringkasan pengguna, aktivitas, dan kondisi sistem dari data aktual database.</p>
+  </div>
+  <div class="page-actions">
+    <a class="btn btn-ghost" href="{{ url_for('admin.users') }}">Kelola pengguna</a>
+    <a class="btn btn-ghost" href="{{ url_for('admin.admins') }}">Kelola admin</a>
+    <a class="btn btn-ghost" href="{{ url_for('admin.audit') }}">Audit log</a>
+  </div>
+</div>
+
+<section class="admin-stats" aria-label="Statistik">
+  <article class="card admin-stat"><span>Total pengguna</span><strong>{{ stats.total_users }}</strong></article>
+  <article class="card admin-stat"><span>Pengguna aktif</span><strong>{{ stats.active_users }}</strong></article>
+  <article class="card admin-stat"><span>Dibanned</span><strong>{{ stats.banned_users }}</strong></article>
+  <article class="card admin-stat"><span>Admin / Superadmin</span><strong>{{ stats.admins }} / {{ stats.superadmins }}</strong></article>
+  <article class="card admin-stat"><span>Pengguna baru (7 hari)</span><strong>{{ stats.new_7d }}</strong></article>
+  <article class="card admin-stat"><span>Pengguna baru (30 hari)</span><strong>{{ stats.new_30d }}</strong></article>
+  <article class="card admin-stat"><span>Sesi login aktif</span><strong>{{ stats.active_sessions }}</strong></article>
+  <article class="card admin-stat"><span>Sesi RDP berjalan</span><strong>{{ stats.active_rdp }}</strong></article>
+  <article class="card admin-stat"><span>Google tanpa GitHub</span><strong>{{ stats.google_without_github }}</strong></article>
+</section>
+
+<section class="dashboard-grid">
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Registrasi</span>
+        <h2>Pengguna baru 14 hari terakhir</h2>
+      </div>
+    </div>
+    <div class="admin-chart" role="img" aria-label="Grafik registrasi pengguna harian">
+      {% for r in registrations %}
+      <div class="admin-chart-col" title="{{ r.day }}: {{ r.n }} pengguna">
+        <span class="admin-chart-bar" style="height: {{ [3, (r.n * 110 / max_reg) | round(0) | int] | max }}px"></span>
+        <small>{{ r.day[5:] }}</small>
+      </div>
+      {% endfor %}
+    </div>
+    <p class="inline-hint">Total pengguna baru 30 hari terakhir: {{ stats.new_30d }}.</p>
+  </article>
+
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Pengumuman</span>
+        <h2>Teks pengumuman aplikasi</h2>
+      </div>
+    </div>
+    <form method="post" action="{{ url_for('admin.announcement_save') }}" class="form-section">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field">
+        <span class="field-label">Banner di semua halaman <em>kosongkan untuk menonaktifkan</em></span>
+        <textarea name="announcement" rows="3" maxlength="300" placeholder="Contoh: Maintenance terjadwal…">{{ announcement }}</textarea>
+      </label>
+      <button class="btn btn-primary" type="submit">Simpan pengumuman</button>
+    </form>
+  </article>
+</section>
+
+<section class="dashboard-grid">
+  <article class="card">
+    <div class="card-head">
+      <div><span class="card-kicker">Activity</span><h2>Aktivitas pengguna terbaru</h2></div>
+    </div>
+    <ul class="timeline">
+      {% for item in recent_activity %}
+      <li class="timeline-item" data-level="{{ item.level }}">
+        <span class="timeline-dot"></span>
+        <div><p>{{ item.message }}</p><small>{{ item.created_at|human_dt }} · @{{ item.user_login or '—' }} · {{ item.source }}</small></div>
+      </li>
+      {% else %}
+      <li class="timeline-empty">Belum ada aktivitas.</li>
+      {% endfor %}
+    </ul>
+  </article>
+
+  <article class="card">
+    <div class="card-head">
+      <div><span class="card-kicker">Admin Audit</span><h2>Tindakan admin terbaru</h2></div>
+      <a class="btn btn-link" href="{{ url_for('admin.audit') }}">Semua audit</a>
+    </div>
+    <ul class="timeline">
+      {% for item in recent_admin %}
+      <li class="timeline-item" data-level="{{ 'success' if item.success else 'error' }}">
+        <span class="timeline-dot"></span>
+        <div><p>{{ item.action }} → {{ item.target_label or '—' }}</p><small>{{ item.created_at|human_dt }} · {{ item.actor_label }}</small></div>
+      </li>
+      {% else %}
+      <li class="timeline-empty">Belum ada tindakan admin tercatat.</li>
+      {% endfor %}
+    </ul>
+  </article>
+</section>
+{% endblock %}
