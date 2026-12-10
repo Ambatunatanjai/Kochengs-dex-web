@@ -1265,7 +1265,13 @@ def _refresh_latest(user_id: int, force: bool = False) -> None:
         return
     full_name = row["repo_full_name"] or f"{config['repo_owner']}/{config['repo_name']}"
 
-    with _refresh_lock:
+    # Non-blocking: bila refresh lain sedang berjalan, lewati refresh ini
+    # dan kirim state DB apa adanya. Lock yang memblokir membuat polling
+    # dashboard menumpuk di belakang panggilan GitHub yang lambat sehingga
+    # halaman tampak beku sampai refresh manual.
+    if not _refresh_lock.acquire(blocking=False):
+        return
+    try:
         try:
             # Timeout pendek khusus jalur refresh status: polling dashboard
             # tidak boleh tertahan panggilan GitHub yang lambat.
@@ -1282,6 +1288,8 @@ def _refresh_latest(user_id: int, force: bool = False) -> None:
                 "UPDATE rdp_sessions SET last_checked_at = ? WHERE id = ?",
                 (db.iso(), row["id"]),
             )
+    finally:
+        _refresh_lock.release()
 
 
 def status_payload(user) -> dict[str, Any]:
@@ -1628,17 +1636,43 @@ def get_logs(user) -> dict[str, Any]:
         if cached and now - cached[0] < int(current_app.config["LOG_CACHE_SECONDS"]):
             return cached[1]
 
-    client = client_for_user(user_id)
+    client = client_for_user(user_id, timeout=15)
     try:
         archive = client.download_run_logs(full_name, run_id)
     except GitHubError as exc:
-        payload = {
-            "ok": True,
-            "available": False,
-            "lines": [],
-            "phase": row["phase"],
-            "message": str(exc),
-        }
+        payload = None
+        if exc.status in (404, 410):
+            # Arsip log belum tersedia selama run berjalan; tampilkan
+            # progres job/step langsung dari API sebagai log hidup.
+            try:
+                jobs = client.get_run_jobs(full_name, run_id)
+            except Exception:
+                jobs = []
+            if jobs:
+                lines = []
+                for job in jobs:
+                    lines.append(f"==> Job {job.get('name') or 'desktop'} [{job.get('status') or '-'}]")
+                    for step in job.get("steps") or []:
+                        conclusion = f" ({step.get('conclusion')})" if step.get("conclusion") else ""
+                        lines.append(f"    - {step.get('name') or '-'} [{step.get('status') or '-'}{conclusion}]")
+                payload = {
+                    "ok": True,
+                    "available": True,
+                    "lines": lines,
+                    "line_count": len(lines),
+                    "truncated": False,
+                    "phase": row["phase"],
+                    "run_id": run_id,
+                    "live_steps": True,
+                }
+        if payload is None:
+            payload = {
+                "ok": True,
+                "available": False,
+                "lines": [],
+                "phase": row["phase"],
+                "message": str(exc),
+            }
         with _log_cache_lock:
             _log_cache[cache_key] = (now, payload)
         return payload

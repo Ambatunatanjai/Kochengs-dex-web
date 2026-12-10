@@ -451,3 +451,38 @@ def test_logs_desktop_live_marker_maps_to_ready_phase(app, client, fake_github):
     payload = client.get("/api/logs").get_json()
     assert payload["available"] is True
     assert payload["phase"] == "ready"
+
+
+def test_refresh_lock_contention_does_not_block_status(app, client, fake_github):
+    """Bila refresh sesi lain sedang berjalan, /api/status harus tetap
+    merespons segera dengan state DB — tidak antre di lock global."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+
+    from web import rdp as rdp_module
+
+    assert rdp_module._refresh_lock.acquire(blocking=False)
+    try:
+        response = client.get("/api/status")
+    finally:
+        rdp_module._refresh_lock.release()
+    assert response.status_code == 200
+    assert response.get_json()["session"] is not None
+
+
+def test_logs_fall_back_to_live_steps_while_run_in_progress(app, client, fake_github):
+    """Selama arsip log belum tersedia (404 GitHub), panel menampilkan
+    progres job/step langsung sebagai log hidup."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+    # log_text tetap None -> download arsip berstatus 404 seperti GitHub asli
+    # saat run masih berjalan.
+
+    payload = client.get("/api/logs").get_json()
+    assert payload["available"] is True
+    assert payload.get("live_steps") is True
+    text = "\n".join(payload["lines"])
+    assert "Job" in text
+    assert "Start the Kochengsdex desktop" in text
