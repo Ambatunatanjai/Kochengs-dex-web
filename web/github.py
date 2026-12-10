@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import base64
 import re
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from typing import Any, Iterable
 
@@ -259,10 +260,29 @@ class GitHubClient:
         files: dict[str, bytes],
         message: str,
     ) -> str:
-        """Membuat satu commit berisi semua file memakai Git Data API."""
-
+        """Unggah semua file: coba Git Data API (satu commit), lalu fallback
+        Contents API per file. Fallback memastikan repository tetap terisi
+        bila jalur Git Data ditolak/diinterupsi di tengah jalan."""
         if not files:
             raise GitHubError("Tidak ada file proyek yang akan diunggah.")
+        try:
+            return self._upload_via_git_data(full_name, files, message)
+        except GitHubError as primary:
+            try:
+                return self._upload_via_contents(full_name, files, message)
+            except GitHubError as secondary:
+                raise GitHubError(
+                    f"Upload file proyek gagal melalui Git Data API ({primary}) dan Contents API ({secondary}).",
+                    status=primary.status or secondary.status,
+                ) from secondary
+
+    def _upload_via_git_data(
+        self,
+        full_name: str,
+        files: dict[str, bytes],
+        message: str,
+    ) -> str:
+        """Membuat satu commit berisi semua file memakai Git Data API."""
 
         repo = self.get_repository(full_name)
         branch = repo.get("default_branch") or "main"
@@ -279,9 +299,11 @@ class GitHubClient:
             if exc.status not in (404, 409):
                 raise
 
-        tree_entries = []
-        for path, content in files.items():
-            blob = self._json(
+        def create_blob(item: tuple[str, bytes]) -> dict[str, Any]:
+            path, content = item
+            client = GitHubClient(self._token, api_url=self.api_url, timeout=self.timeout)
+            client.session = self.session
+            blob = client._json(
                 "POST",
                 f"/repos/{full_name}/git/blobs",
                 json={
@@ -289,14 +311,21 @@ class GitHubClient:
                     "encoding": "base64",
                 },
             )
-            tree_entries.append(
-                {
-                    "path": path.replace("\\", "/"),
-                    "mode": "100644",
-                    "type": "blob",
-                    "sha": blob["sha"],
-                }
-            )
+            return {
+                "path": path.replace("\\", "/"),
+                "mode": "100644",
+                "type": "blob",
+                "sha": blob["sha"],
+            }
+
+        items = list(files.items())
+        if len(items) == 1:
+            tree_entries = [create_blob(items[0])]
+        else:
+            # Blob dibuat paralel: repo tidak dibiarkan setengah terisi
+            # lebih lama dari yang diperlukan.
+            with ThreadPoolExecutor(max_workers=4) as pool:
+                tree_entries = list(pool.map(create_blob, items))
 
         tree_payload: dict[str, Any] = {"tree": tree_entries}
         if base_tree:
@@ -324,6 +353,31 @@ class GitHubClient:
                 json={"ref": f"refs/heads/{branch}", "sha": new_commit["sha"]},
             )
         return new_commit["sha"]
+
+    def _upload_via_contents(
+        self,
+        full_name: str,
+        files: dict[str, bytes],
+        message: str,
+    ) -> str:
+        """Fallback: tulis tiap file lewat Contents API. GitHub membuat
+        branch default secara otomatis pada PUT pertama di repo kosong."""
+        for path, content in files.items():
+            relative = path.replace("\\", "/")
+            existing = self.get_contents(full_name, relative)
+            payload: dict[str, Any] = {
+                "message": message[:200],
+                "content": base64.b64encode(content).decode("ascii"),
+            }
+            if isinstance(existing, dict) and existing.get("sha"):
+                payload["sha"] = existing["sha"]
+            self._json(
+                "PUT",
+                f"/repos/{full_name}/contents/{relative}",
+                json=payload,
+                expected=(200, 201),
+            )
+        return "contents-api"
 
     def set_actions_workflow_permissions(self, full_name: str) -> None:
         try:

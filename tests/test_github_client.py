@@ -125,6 +125,34 @@ def test_upload_files_updates_existing_branch():
     assert commit_payloads[0]["parents"] == ["head-sha"]
 
 
+def test_upload_files_falls_back_to_contents_api_when_git_data_fails():
+    put_paths: list[str] = []
+
+    def handler(method, path, kwargs):
+        if method == "GET" and path == "/repos/alice/demo":
+            return FakeResponse(payload={"default_branch": "main", "full_name": "alice/demo"})
+        if method == "GET" and path == "/repos/alice/demo/git/ref/heads/main":
+            return FakeResponse(status=409, payload={"message": "Git Repository is empty"})
+        if method == "POST" and path.endswith("/git/blobs"):
+            return FakeResponse(status=403, payload={"message": "Forbidden"})
+        if method == "GET" and path.startswith("/repos/alice/demo/contents/"):
+            return FakeResponse(status=404, payload={"message": "Not Found"})
+        if method == "PUT" and path.startswith("/repos/alice/demo/contents/"):
+            put_paths.append(path)
+            return FakeResponse(status=201, payload={"content": {"sha": "x"}})
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    client = make_client(handler)
+    result = client.upload_files(
+        "alice/demo",
+        {"README.md": b"hello", ".github/workflows/kochengsdex-rdp.yml": b"on: workflow_dispatch\n"},
+        "fallback",
+    )
+    assert result == "contents-api"
+    assert any(p.endswith("/contents/README.md") for p in put_paths)
+    assert any(p.endswith("/contents/.github/workflows/kochengsdex-rdp.yml") for p in put_paths)
+
+
 def test_set_secret_encrypts_with_repository_public_key():
     private_key = public.PrivateKey.generate()
     public_b64 = base64.b64encode(bytes(private_key.public_key)).decode("ascii")

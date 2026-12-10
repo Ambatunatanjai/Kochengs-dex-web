@@ -205,6 +205,9 @@
     loadActivity();
     window.setInterval(() => {
       if (!document.hidden) loadActivity();
-    }, 30000);
+    }, 10000);
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) loadActivity();
+    });
   }
 })();
