@@ -953,7 +953,10 @@ def start_session(app, user) -> dict[str, Any]:
         raise ConfigError("Konfigurasi belum lengkap: simpan konfigurasi repository dan RDP di Settings.")
 
     _prepare_stale_sessions(user_id)
-    _refresh_latest(user_id, force=True)
+    # Refresh terjadwal (bukan paksa): respons START tidak boleh tertahan
+    # panggilan GitHub sinkron berurutan yang bisa memakan waktu puluhan
+    # detik dan menggantung klik pengguna.
+    _refresh_latest(user_id)
     active = _active_session_for(user_id)
     if active:
         raise ActiveSessionError("Masih ada sesi RDP yang aktif. Hentikan sesi tersebut sebelum memulai yang baru.")
@@ -1199,6 +1202,9 @@ def _refresh_latest(user_id: int, force: bool = False) -> None:
 
 def status_payload(user) -> dict[str, Any]:
     user_id = int(user["id"])
+    # Sesi provisioning yang thread-nya mati (restart proses/timeout)
+    # ditandai gagal di sini agar UI tidak menampilkan status macet.
+    _prepare_stale_sessions(user_id)
     config = public_config(user_id)
     session_row = latest_session_row(user_id)
     if session_row and session_row["run_id"]:

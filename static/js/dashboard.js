@@ -411,20 +411,11 @@
       toast(`Konfigurasi belum lengkap: ${missingSummary()}. Lengkapi dulu di Settings.`, "error");
       return;
     }
-    const confirmed = await confirmAction({
-      title:
-        action === "start" ? "Mulai sesi RDP?" : action === "stop" ? "Hentikan sesi RDP?" : "Restart sesi RDP?",
-      message:
-        action === "start"
-          ? "Panel akan membuat repository privat, mengunggah proyek Kochengsdex, mengatur secrets, dan menjalankan workflow. Proses ini menggunakan kuota GitHub Actions Anda."
-          : action === "stop"
-            ? "Panel akan meminta GitHub membatalkan workflow. Status baru dinyatakan berhenti setelah GitHub mengonfirmasi."
-            : "Sesi aktif akan dihentikan terlebih dahulu, lalu workflow baru dijalankan. Restart hanya berhasil jika GitHub mengonfirmasi sesi lama berhenti.",
-      accept: action === "start" ? "Ya, mulai" : action === "stop" ? "Ya, hentikan" : "Ya, restart",
-      danger: action === "stop",
-    });
-    if (!confirmed) return;
 
+    // Busy + label loading dipasang SEBELUM dialog konfirmasi agar klik
+    // tidak pernah terasa mati: setiap jalur keluar (batal, sukses,
+    // error, timeout) melewati finally yang memulihkan tombol dan
+    // menampilkan pesan.
     state.busy = true;
     const originalLabel = button?.dataset.label || button?.textContent || "";
     if (button) {
@@ -432,20 +423,32 @@
       button.textContent = "Memproses…";
       button.setAttribute("aria-busy", "true");
     }
-    // Nonaktifkan tombol selama proses tanpa me-render data dummy:
-    // renderStatus dengan payload kosong akan menghapus fase/aktivitas
-    // dari tampilan dan mengacaukan status konfigurasi terakhir.
     if (el.startBtn) el.startBtn.disabled = true;
     if (el.stopBtn) el.stopBtn.disabled = true;
     if (el.restartBtn) el.restartBtn.disabled = true;
+
     try {
+      const confirmed = await confirmAction({
+        title:
+          action === "start" ? "Mulai sesi RDP?" : action === "stop" ? "Hentikan sesi RDP?" : "Restart sesi RDP?",
+        message:
+          action === "start"
+            ? "Panel akan membuat repository privat, mengunggah proyek Kochengsdex, mengatur secrets, dan menjalankan workflow. Proses ini menggunakan kuota GitHub Actions Anda."
+            : action === "stop"
+              ? "Panel akan meminta GitHub membatalkan workflow. Status baru dinyatakan berhenti setelah GitHub mengonfirmasi."
+              : "Sesi aktif akan dihentikan terlebih dahulu, lalu workflow baru dijalankan. Restart hanya berhasil jika GitHub mengonfirmasi sesi lama berhenti.",
+        accept: action === "start" ? "Ya, mulai" : action === "stop" ? "Ya, hentikan" : "Ya, restart",
+        danger: action === "stop",
+      });
+      if (!confirmed) return;
+
       const data = await api(`/api/${action}`, { method: "POST" });
       toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
       if (action === "stop" && data.confirmed) await loadConnectionAfterStop();
       await loadStatus(false);
       await loadLogs(true);
     } catch (error) {
-      toast(error.message, "error");
+      toast(error?.message || "Terjadi kesalahan saat menjalankan aksi. Coba lagi.", "error");
     } finally {
       state.busy = false;
       if (button) {

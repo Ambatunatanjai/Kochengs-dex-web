@@ -266,3 +266,24 @@ def test_stale_cancelling_session_without_run_is_cleared(app, client, fake_githu
         stale = db.query_one("SELECT status, conclusion FROM rdp_sessions WHERE id = ?", (stale_id,))
         assert stale["status"] == "cancelled"
         assert stale["conclusion"] == "cancelled"
+
+
+def test_stale_provisioning_session_is_marked_failed_in_status(app, client, fake_github):
+    """Sesi provisioning yang thread-nya mati (restart proses) tidak boleh
+    tampil macet selamanya: status berikutnya menandainya gagal + pesan."""
+    user_id, _csrf = login_client(app, client)
+    save_config(client)
+    old = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat(timespec="seconds")
+
+    with app.app_context():
+        db.execute(
+            "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, created_at) "
+            "VALUES (?, 'provisioning', 'validating', 'Memvalidasi konfigurasi dan kredensial', ?)",
+            (user_id, old),
+        )
+
+    status = client.get("/api/status").get_json()
+    session = status["session"]
+    assert session["status"] == "completed"
+    assert session["conclusion"] == "failure"
+    assert "tidak selesai" in (session["error"] or "")

@@ -25,14 +25,36 @@
     if (method !== "GET" && method !== "HEAD") {
       headers["X-CSRF-Token"] = csrfToken;
     }
-    if (options.signal) init.signal = options.signal;
+
+    // Batas waktu agar klik tidak pernah menggantung tanpa respons:
+    // server yang lambat/terkait GitHub API selalu menghasilkan pesan.
+    const timeoutMs = options.timeoutMs ?? 30000;
+    let controller = null;
+    let timer = null;
+    if (options.signal) {
+      init.signal = options.signal;
+    } else if (typeof AbortController !== "undefined") {
+      controller = new AbortController();
+      init.signal = controller.signal;
+      timer = window.setTimeout(() => controller.abort(), timeoutMs);
+    }
 
     let response;
     try {
       response = await fetch(path, init);
     } catch (error) {
-      if (error && error.name === "AbortError") throw error;
+      if (error && error.name === "AbortError") {
+        if (controller && controller.signal.aborted) {
+          throw new ApiError(
+            "Permintaan melebihi batas waktu. Server mungkin sedang sibuk atau GitHub API lambat — coba lagi beberapa saat lagi.",
+            408
+          );
+        }
+        throw error;
+      }
       throw new ApiError("Tidak dapat terhubung ke server.", 0);
+    } finally {
+      if (timer) window.clearTimeout(timer);
     }
 
     let payload = null;
@@ -120,7 +142,14 @@
         resolve(dialog.returnValue === "confirm");
       };
       dialog.addEventListener("close", handleClose);
-      dialog.showModal();
+      try {
+        dialog.showModal();
+      } catch (error) {
+        // Dialog tidak dapat dibuka (sudah terbuka, browser lama, dsb.):
+        // jangan biarkan pemanggil menggantung tanpa respons.
+        dialog.removeEventListener("close", handleClose);
+        resolve(window.confirm(message));
+      }
     });
   }
 
