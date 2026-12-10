@@ -1,0 +1,507 @@
+/* Dashboard RDP control */
+(function () {
+  "use strict";
+
+  const { api, toast, confirmAction, formatDateTime, formatDuration, statusTone, setText, show } = window.KDS;
+
+  const root = document.querySelector("[data-dashboard]");
+  if (!root) return;
+
+  const state = {
+    status: null,
+    connection: null,
+    password: null,
+    revealed: false,
+    logs: null,
+    logPaused: false,
+    statusTimer: null,
+    logTimer: null,
+    ticking: null,
+    busy: false,
+  };
+
+  const el = {
+    statusPill: document.querySelector("[data-status-pill]"),
+    statusLabel: document.querySelector("[data-status-label]"),
+    heading: document.querySelector("[data-status-heading]"),
+    note: document.querySelector("[data-status-note]"),
+    badge: document.querySelector("[data-status-badge]"),
+    phases: document.querySelector("[data-phase-list]"),
+    workflowLink: document.querySelector("[data-workflow-link]"),
+    startBtn: document.querySelector('[data-action="start"]'),
+    stopBtn: document.querySelector('[data-action="stop"]'),
+    restartBtn: document.querySelector('[data-action="restart"]'),
+    actionHint: document.querySelector("[data-action-hint]"),
+    connBody: document.querySelector("[data-connection-body]"),
+    connEmpty: document.querySelector("[data-connection-empty]"),
+    connBadge: document.querySelector("[data-connection-badge]"),
+    connPassword: document.querySelector("[data-conn-password]"),
+    passwordHint: document.querySelector("[data-password-hint]"),
+    activity: document.querySelector("[data-activity-list]"),
+    logOutput: document.querySelector("[data-log-output]"),
+    logMeta: document.querySelector("[data-log-meta]"),
+    liveFlag: document.querySelector("[data-live-flag]"),
+    logPause: document.querySelector("[data-log-pause]"),
+    guide: document.querySelector("[data-guide-dialog]"),
+    meter: document.querySelector("[data-session-meter]"),
+  };
+
+  function configured() {
+    return root.dataset.configured === "true";
+  }
+
+  function session() {
+    return state.status?.session || null;
+  }
+
+  function isActive() {
+    return Boolean(session()?.active);
+  }
+
+  function renderStatus(data) {
+    state.status = data;
+    const current = data.session;
+    const tone = statusTone(current);
+    const active = Boolean(current && current.active);
+
+    if (el.statusPill) {
+      el.statusPill.dataset.tone = tone;
+      setText("[data-status-label]", current ? current.status_label : "Belum ada sesi", el.statusPill);
+    }
+    setText("[data-status-heading]", current ? current.status_label : "Siap memulai sesi baru");
+    setText(
+      "[data-status-note]",
+      current
+        ? current.error || current.progress_note || "Status diperbarui otomatis dari GitHub Actions."
+        : "Tekan START RDP untuk membuat repository privat, mengunggah proyek Kochengsdex, dan menjalankan workflow."
+    );
+    if (el.badge) {
+      el.badge.dataset.tone = tone;
+      el.badge.textContent = current ? String(current.status || "idle").toUpperCase() : "IDLE";
+    }
+
+    renderPhases(data.phases || []);
+    renderActivity(data.activity || []);
+    renderRepository(data.config || {});
+    renderSessionMeta(current, data.config || {});
+
+    const canStart = configured() && !active && !state.busy;
+    const canStop = configured() && active && !state.busy;
+    const canRestart = configured() && !state.busy && current?.status !== "provisioning";
+    if (el.startBtn) el.startBtn.disabled = !canStart;
+    if (el.stopBtn) el.stopBtn.disabled = !canStop;
+    if (el.restartBtn) el.restartBtn.disabled = !canRestart;
+
+    if (el.workflowLink) {
+      show(el.workflowLink, Boolean(current && current.workflow_url));
+      if (current && current.workflow_url) el.workflowLink.href = current.workflow_url;
+    }
+
+    if (el.actionHint) {
+      el.actionHint.textContent = !configured()
+        ? "Lengkapi konfigurasi di Settings sebelum menjalankan sesi."
+        : active
+          ? "STOP mengirim permintaan ke GitHub dan menunggu konfirmasi sebelum sesi dinyatakan berhenti."
+          : "START membuat repository privat (jika belum ada), mengatur secrets, lalu menjalankan workflow.";
+    }
+
+    if (current && current.connection_ready) {
+      loadConnection();
+    } else {
+      state.connection = null;
+      state.password = null;
+      state.revealed = false;
+      show(el.connBody, false);
+      show(el.connEmpty, true);
+      if (el.connBadge) {
+        el.connBadge.dataset.tone = "idle";
+        el.connBadge.textContent = "Menunggu";
+      }
+    }
+
+    scheduleLogs(Boolean(current));
+  }
+
+  function renderPhases(phases) {
+    if (!el.phases) return;
+    const buttons = new Map(phases.map((phase) => [phase.key, phase]));
+    el.phases.querySelectorAll("[data-phase-key]").forEach((node) => {
+      const phase = buttons.get(node.dataset.phaseKey);
+      if (!phase) return;
+      node.dataset.state = phase.state;
+      const label = node.querySelector(".phase-state");
+      if (label) {
+        label.textContent =
+          phase.state === "done"
+            ? "Selesai"
+            : phase.state === "active"
+              ? "Berjalan"
+              : phase.state === "error"
+                ? "Gagal"
+                : "Menunggu";
+      }
+    });
+  }
+
+  function renderActivity(items) {
+    if (!el.activity) return;
+    el.activity.innerHTML = "";
+    if (!items.length) {
+      const empty = document.createElement("li");
+      empty.className = "timeline-empty";
+      empty.textContent = "Belum ada aktivitas.";
+      el.activity.appendChild(empty);
+      return;
+    }
+    for (const item of items) {
+      const li = document.createElement("li");
+      li.className = "timeline-item";
+      li.dataset.level = item.level || "info";
+      const dot = document.createElement("span");
+      dot.className = "timeline-dot";
+      const body = document.createElement("div");
+      const text = document.createElement("p");
+      text.textContent = item.message || "";
+      const meta = document.createElement("small");
+      meta.textContent = `${formatDateTime(item.created_at)} · ${item.source || "system"}`;
+      body.append(text, meta);
+      li.append(dot, body);
+      el.activity.appendChild(li);
+    }
+  }
+
+  function renderRepository(config) {
+    setText("[data-repo-name]", config.repo_full_name || "Belum dikonfigurasi");
+    setText("[data-repo-state]", config.setup_state || "pending");
+    setText("[data-token-source]", String(config.credentials?.github_source || "belum ada").toUpperCase());
+    const badge = document.querySelector("[data-repo-badge]");
+    if (badge) {
+      badge.textContent = config.repo_visibility === "public" ? "Publik" : config.repo_visibility === "private" ? "Privat" : "—";
+    }
+    const repoLink = document.querySelector("[data-repo-link]");
+    if (repoLink) {
+      show(repoLink, Boolean(config.repo_url));
+      if (config.repo_url) repoLink.href = config.repo_url;
+    }
+    if (el.workflowLink && !session()?.workflow_url && config.repo_url) {
+      el.workflowLink.href = `${config.repo_url}/actions`;
+    }
+  }
+
+  function renderSessionMeta(current, config) {
+    setText("[data-session-run]", current?.run_id ? `#${current.run_id}` : "—");
+    setText("[data-session-started]", current ? formatDateTime(current.started_at) : "—");
+    setText("[data-session-expires]", current ? formatDateTime(current.expires_at) : "—");
+    setText("[data-session-duration]", `${config.session_minutes || 350} menit`);
+
+    if (!el.meter) return;
+    if (!current || !current.started_at || !current.expires_at) {
+      el.meter.style.width = "0%";
+      return;
+    }
+    const started = new Date(current.started_at).getTime();
+    const expires = new Date(current.expires_at).getTime();
+    const now = Date.now();
+    const total = Math.max(1, expires - started);
+    const used = Math.min(total, Math.max(0, now - started));
+    el.meter.style.width = `${Math.round((used / total) * 100)}%`;
+  }
+
+  async function loadStatus(first = false) {
+    try {
+      const data = await api("/api/status");
+      renderStatus(data);
+    } catch (error) {
+      if (first) toast(error.message, "error");
+    } finally {
+      if (state.statusTimer) window.clearTimeout(state.statusTimer);
+      state.statusTimer = window.setTimeout(() => {
+        if (!document.hidden) loadStatus(false);
+        else scheduleStatus();
+      }, 5000);
+    }
+  }
+
+  function scheduleStatus(delay = 5000) {
+    if (state.statusTimer) window.clearTimeout(state.statusTimer);
+    state.statusTimer = window.setTimeout(() => {
+      if (!document.hidden) loadStatus(false);
+      else scheduleStatus();
+    }, delay);
+  }
+
+  async function loadConnection() {
+    try {
+      const data = await api("/api/connection");
+      state.connection = data;
+      renderConnection(data);
+    } catch (error) {
+      if (el.connEmpty) {
+        show(el.connBody, false);
+        show(el.connEmpty, true);
+      }
+    }
+  }
+
+  function renderConnection(data) {
+    if (!data || !data.available) {
+      show(el.connBody, false);
+      show(el.connEmpty, true);
+      if (el.connBadge) {
+        el.connBadge.dataset.tone = "idle";
+        el.connBadge.textContent = "Menunggu";
+      }
+      return;
+    }
+    show(el.connBody, true);
+    show(el.connEmpty, false);
+
+    setText("[data-conn-ip]", data.ip || "—");
+    setText("[data-conn-hostname]", data.hostname || "—");
+    setText("[data-conn-port]", data.port || 3389);
+    setText("[data-conn-username]", data.username || "—");
+    setText("[data-conn-started]", formatDateTime(data.started_at));
+    setText("[data-conn-expires]", formatDateTime(data.expires_at));
+    setText("[data-conn-remaining]", data.active ? formatDuration(data.remaining_seconds) : "Sesi berakhir");
+
+    if (el.connBadge) {
+      el.connBadge.dataset.tone = data.active ? "ok" : "idle";
+      el.connBadge.textContent = data.active ? "Aktif" : "Tidak aktif";
+    }
+
+    if (!data.active) {
+      state.revealed = false;
+      state.password = null;
+    }
+    updatePasswordLabel();
+  }
+
+  function updatePasswordLabel() {
+    if (!el.connPassword) return;
+    if (state.revealed && state.password) {
+      el.connPassword.textContent = state.password;
+      el.connPassword.title = "Klik untuk menyembunyikan";
+    } else {
+      el.connPassword.textContent = "••••••••••";
+      el.connPassword.title = "";
+    }
+    if (el.passwordHint) {
+      el.passwordHint.textContent = isActive()
+        ? "Password hanya ditampilkan kepada pemilik sesi yang terautentikasi."
+        : "Password disembunyikan karena sesi tidak aktif.";
+    }
+  }
+
+  async function revealPassword() {
+    if (state.revealed) {
+      state.revealed = false;
+      state.password = null;
+      updatePasswordLabel();
+      return;
+    }
+    try {
+      const data = await api("/api/connection?reveal=1");
+      if (data.password) {
+        state.password = data.password;
+        state.revealed = true;
+        updatePasswordLabel();
+        toast("Password ditampilkan. Jangan bagikan ke orang lain.", "info");
+      } else {
+        toast("Password hanya tersedia saat sesi RDP aktif.", "error");
+      }
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function ensurePassword() {
+    if (state.password) return state.password;
+    const data = await api("/api/connection?reveal=1");
+    if (!data.password) throw new Error("Password hanya tersedia saat sesi RDP aktif.");
+    state.password = data.password;
+    return state.password;
+  }
+
+  async function copyField(field) {
+    try {
+      if (field === "password") {
+        const password = await ensurePassword();
+        await window.KDS.copyText(password, "Password disalin.");
+        return;
+      }
+      const value = state.connection?.[field];
+      await window.KDS.copyText(String(value || ""), "Disalin ke clipboard.");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function copyAll() {
+    try {
+      const data = await api("/api/connection?reveal=1");
+      const lines = [
+        "Kochengsdex RDP",
+        `Host      : ${data.ip || "—"}`,
+        `Port      : ${data.port || 3389}`,
+        `Username  : ${data.username || "—"}`,
+        `Password  : ${data.password || "(hanya saat sesi aktif)"}`,
+        `Hostname  : ${data.hostname || "—"}`,
+        `Mulai     : ${formatDateTime(data.started_at)}`,
+        `Berakhir  : ${formatDateTime(data.expires_at)}`,
+        data.ip ? `Connect   : mstsc /v:${data.ip}:${data.port || 3389}` : "",
+      ].filter(Boolean);
+      await window.KDS.copyText(lines.join("\n"), "Semua informasi koneksi disalin.");
+    } catch (error) {
+      toast(error.message, "error");
+    }
+  }
+
+  async function runAction(action) {
+    if (state.busy) return;
+    const confirmed = await confirmAction({
+      title:
+        action === "start" ? "Mulai sesi RDP?" : action === "stop" ? "Hentikan sesi RDP?" : "Restart sesi RDP?",
+      message:
+        action === "start"
+          ? "Panel akan membuat repository privat, mengunggah proyek Kochengsdex, mengatur secrets, dan menjalankan workflow. Proses ini menggunakan kuota GitHub Actions Anda."
+          : action === "stop"
+            ? "Panel akan meminta GitHub membatalkan workflow. Status baru dinyatakan berhenti setelah GitHub mengonfirmasi."
+            : "Sesi aktif akan dihentikan terlebih dahulu, lalu workflow baru dijalankan. Restart hanya berhasil jika GitHub mengonfirmasi sesi lama berhenti.",
+      accept: action === "start" ? "Ya, mulai" : action === "stop" ? "Ya, hentikan" : "Ya, restart",
+      danger: action === "stop",
+    });
+    if (!confirmed) return;
+
+    state.busy = true;
+    renderStatus(state.status || { config: {}, phases: [], activity: [] });
+    try {
+      const data = await api(`/api/${action}`, { method: "POST" });
+      toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
+      if (action === "stop" && data.confirmed) await loadConnectionAfterStop();
+      await loadStatus(false);
+      await loadLogs(true);
+    } catch (error) {
+      toast(error.message, "error");
+    } finally {
+      state.busy = false;
+      if (state.status) renderStatus(state.status);
+    }
+  }
+
+  async function loadConnectionAfterStop() {
+    try {
+      const data = await api("/api/connection");
+      state.connection = data;
+      renderConnection(data);
+    } catch (error) {
+      /* diam: status utama tetap diperbarui */
+    }
+  }
+
+  function scheduleLogs(hasSession) {
+    if (state.logTimer) window.clearTimeout(state.logTimer);
+    if (!hasSession) return;
+    const delay = isActive() ? 5000 : 15000;
+    state.logTimer = window.setTimeout(async () => {
+      if (!document.hidden) {
+        await loadLogs(false);
+        scheduleLogs(true);
+      } else {
+        scheduleLogs(true);
+      }
+    }, delay);
+  }
+
+  function classifyLine(line) {
+    if (/\[redacted\]|error|failed|exception|throw|fatal/i.test(line)) return "is-error";
+    if (/warning|warn:/i.test(line)) return "is-warn";
+    if (/CONNECTION READY|Desktop is live|Tailnet address|Remote Desktop is listening/i.test(line)) return "is-marker";
+    if (/==>|\[Kochengsdex\]/i.test(line)) return "is-ok";
+    return "";
+  }
+
+  async function loadLogs(force) {
+    if (state.logPaused && !force) return;
+    try {
+      const data = await api("/api/logs");
+      state.logs = data;
+      renderLogs(data);
+    } catch (error) {
+      if (force) toast(error.message, "error");
+    }
+  }
+
+  function renderLogs(data) {
+    if (!el.logOutput) return;
+    el.logOutput.innerHTML = "";
+    if (!data.available) {
+      const placeholder = document.createElement("span");
+      placeholder.className = "log-placeholder";
+      placeholder.textContent = data.message || "Log belum tersedia.";
+      el.logOutput.appendChild(placeholder);
+    } else {
+      const fragment = document.createDocumentFragment();
+      for (const line of data.lines || []) {
+        const span = document.createElement("span");
+        span.className = `log-line ${classifyLine(line)}`.trim();
+        span.textContent = line || " ";
+        fragment.appendChild(span);
+        fragment.appendChild(document.createTextNode("\n"));
+      }
+      el.logOutput.appendChild(fragment);
+      if (!state.logPaused) el.logOutput.scrollTop = el.logOutput.scrollHeight;
+    }
+    if (el.logMeta) {
+      el.logMeta.textContent = data.available
+        ? `Run #${data.run_id || "—"} · ${data.line_count ?? (data.lines || []).length} baris${data.truncated ? " (dipotong)" : ""}`
+        : data.message || "Menunggu workflow";
+    }
+    if (el.liveFlag) {
+      el.liveFlag.dataset.tone = isActive() && !state.logPaused ? "active" : "idle";
+    }
+  }
+
+  function bind() {
+    el.startBtn?.addEventListener("click", () => runAction("start"));
+    el.stopBtn?.addEventListener("click", () => runAction("stop"));
+    el.restartBtn?.addEventListener("click", () => runAction("restart"));
+    el.logPause?.addEventListener("click", () => {
+      state.logPaused = !state.logPaused;
+      el.logPause.dataset.active = state.logPaused ? "true" : "false";
+      toast(state.logPaused ? "Auto-scroll log dijeda." : "Auto-scroll log aktif.", "info", 2200);
+      if (!state.logPaused) {
+        el.logOutput.scrollTop = el.logOutput.scrollHeight;
+        loadLogs(false);
+      }
+      if (el.liveFlag) el.liveFlag.dataset.tone = isActive() && !state.logPaused ? "active" : "idle";
+    });
+
+    document.querySelectorAll("[data-copy-field]").forEach((button) => {
+      button.addEventListener("click", () => copyField(button.dataset.copyField));
+    });
+    document.querySelector("[data-copy-all]")?.addEventListener("click", copyAll);
+    el.connPassword?.addEventListener("click", revealPassword);
+    document.querySelector("[data-reveal-password]")?.addEventListener("click", revealPassword);
+
+    document.querySelector("[data-open-guide]")?.addEventListener("click", () => {
+      el.guide?.showModal();
+    });
+
+    document.addEventListener("visibilitychange", () => {
+      if (!document.hidden) {
+        loadStatus(false);
+        loadLogs(false);
+      }
+    });
+
+    state.ticking = window.setInterval(() => {
+      if (state.connection?.active && el.connPassword) {
+        setText("[data-conn-remaining]", formatDuration(Math.max(0, (new Date(state.connection.expires_at).getTime() - Date.now()) / 1000)));
+      }
+    }, 1000);
+  }
+
+  bind();
+  loadStatus(true);
+  loadLogs(true);
+})();

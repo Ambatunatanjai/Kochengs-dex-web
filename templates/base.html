@@ -1,0 +1,104 @@
+<!doctype html>
+<html lang="id">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="csrf-token" content="{{ csrf_token() }}">
+  <meta name="theme-color" content="#070b14">
+  <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_tagline }}</title>
+  <link rel="icon" href="{{ url_for('static', filename='images/logo.svg') }}" type="image/svg+xml">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  {% block head %}{% endblock %}
+</head>
+<body class="{% block body_class %}{% endblock %}">
+  <div class="ambient" aria-hidden="true">
+    <span class="ambient-orb orb-a"></span>
+    <span class="ambient-orb orb-b"></span>
+  </div>
+
+  {% if current_user %}
+  <header class="site-header">
+    <div class="container header-inner">
+      <a class="brand" href="{{ url_for('dashboard.dashboard') }}" aria-label="{{ app_name }} dashboard">
+        <img src="{{ url_for('static', filename='images/logo.svg') }}" alt="" width="38" height="38">
+        <span class="brand-text">
+          <strong>{{ app_name }}</strong>
+          <small>{{ app_tagline }}</small>
+        </span>
+      </a>
+
+      <button class="nav-toggle" type="button" data-nav-toggle aria-label="Buka navigasi" aria-expanded="false">
+        <span></span><span></span><span></span>
+      </button>
+
+      <nav class="main-nav" data-nav aria-label="Navigasi utama">
+        <a href="{{ url_for('dashboard.dashboard') }}" class="nav-link {{ 'is-active' if active_page == 'dashboard' }}">Dashboard</a>
+        <a href="{{ url_for('dashboard.repository_page') }}" class="nav-link {{ 'is-active' if active_page == 'repository' }}">My Repository</a>
+        <a href="{{ url_for('dashboard.settings') }}" class="nav-link {{ 'is-active' if active_page == 'settings' }}">Settings</a>
+      </nav>
+
+      <div class="user-menu">
+        <button class="user-button" type="button" data-user-toggle aria-haspopup="true" aria-expanded="false">
+          {% if current_user['avatar_url'] %}
+          <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="34" height="34" referrerpolicy="no-referrer">
+          {% else %}
+          <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
+          {% endif %}
+          <span class="user-meta">
+            <strong>{{ current_user['name'] or current_user['login'] }}</strong>
+            <small>@{{ current_user['login'] }}</small>
+          </span>
+          <svg class="chevron" width="14" height="14" viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+        </button>
+        <div class="user-dropdown" data-user-dropdown hidden>
+          <a href="{{ url_for('dashboard.settings') }}">Pengaturan akun</a>
+          <a href="{{ url_for('dashboard.dashboard') }}">RDP Control</a>
+          <form method="post" action="{{ url_for('auth.logout') }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+            <button type="submit" class="danger-link">Logout</button>
+          </form>
+        </div>
+      </div>
+    </div>
+  </header>
+  {% endif %}
+
+  <main class="{% block main_class %}container page{% endblock %}">
+    {% with messages = get_flashed_messages(with_categories=true) %}
+      {% if messages %}
+      <div class="flash-stack" role="status" aria-live="polite">
+        {% for category, message in messages %}
+        <div class="flash flash-{{ category }}">{{ message }}</div>
+        {% endfor %}
+      </div>
+      {% endif %}
+    {% endwith %}
+    {% block content %}{% endblock %}
+  </main>
+
+  {% if current_user %}
+  <footer class="site-footer">
+    <div class="container footer-inner">
+      <span>© {{ app_name }} · {{ app_tagline }}</span>
+      <span class="footer-note">Sesi RDP hanya dapat diakses melalui tailnet Anda.</span>
+    </div>
+  </footer>
+  {% endif %}
+
+  <div class="toast-stack" data-toast-stack aria-live="polite" aria-atomic="false"></div>
+
+  <dialog class="confirm-modal" data-confirm-dialog>
+    <form method="dialog" class="confirm-inner">
+      <h2 data-confirm-title>Konfirmasi</h2>
+      <p data-confirm-message>Lanjutkan tindakan ini?</p>
+      <div class="confirm-actions">
+        <button class="btn btn-ghost" value="cancel" type="submit">Batal</button>
+        <button class="btn btn-primary" value="confirm" type="submit" data-confirm-accept>Ya, lanjutkan</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  {% block scripts %}{% endblock %}
+</body>
+</html>

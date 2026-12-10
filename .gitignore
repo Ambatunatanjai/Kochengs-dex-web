@@ -1,0 +1,38 @@
+# Environment & secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.python/
+.python312/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+
+# Database & runtime
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+database/*.sqlite3*
+logs/
+*.log
+
+# Editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Build artifacts
+dist/
+build/
+*.zip
+
+# Local reference copy of the original project (not part of the panel)
+Kochengs-dex-main/

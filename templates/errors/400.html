@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Permintaan tidak valid{% endblock %}
+{% block main_class %}container page error-page{% endblock %}
+{% block content %}
+<div class="error-card">
+  <span class="error-code">400</span>
+  <h1>Permintaan tidak valid</h1>
+  <p>{{ message or 'Data yang dikirim tidak dapat diproses.' }}</p>
+  <a class="btn btn-primary" href="{{ url_for('dashboard.index') }}">Kembali</a>
+</div>
+{% endblock %}

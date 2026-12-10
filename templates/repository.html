@@ -1,0 +1,118 @@
+{% extends "base.html" %}
+{% block title %}My Repository{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> GitHub Integration</span>
+    <h1>My Repository</h1>
+    <p class="page-sub">Repository privat yang menyimpan proyek Kochengsdex dan menjalankan sesi RDP Anda.</p>
+  </div>
+  <div class="page-actions">
+    <button class="btn btn-ghost" type="button" data-sync-repo {% if not config.configured %}disabled{% endif %}>
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+      Sinkronkan file
+    </button>
+    <a class="btn btn-primary" data-open-repo href="{{ config.repo_url or '#' }}" target="_blank" rel="noopener noreferrer" {% if not config.repo_url %}hidden{% endif %}>Buka di GitHub</a>
+  </div>
+</div>
+
+{% if not config.configured %}
+<section class="callout callout-accent">
+  <div>
+    <strong>Belum ada repository.</strong>
+    <p>Simpan konfigurasi terlebih dahulu, lalu jalankan START RDP untuk membuat repository otomatis.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('dashboard.settings') }}">Buka konfigurasi</a>
+</section>
+{% endif %}
+
+<section class="dashboard-grid" data-repository-page>
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Overview</span>
+        <h2 data-repo-title>{{ config.repo_full_name or 'Belum dikonfigurasi' }}</h2>
+      </div>
+      <span class="badge" data-repo-visibility>{{ 'Privat' if config.repo_visibility == 'private' else 'Publik' if config.repo_visibility else '—' }}</span>
+    </div>
+    <div class="skeleton-note" data-repo-loading {% if not config.configured %}hidden{% endif %}>Memuat informasi repository dari GitHub…</div>
+    <dl class="mini-grid">
+      <div><dt>Owner</dt><dd data-repo-owner>@{{ current_user['login'] }}</dd></div>
+      <div><dt>Default branch</dt><dd data-repo-branch>—</dd></div>
+      <div><dt>Terakhir di-push</dt><dd data-repo-pushed>—</dd></div>
+      <div><dt>Workflow</dt><dd data-repo-workflow>Kochengsdex RDP Session</dd></div>
+      <div><dt>Ukuran</dt><dd data-repo-size>—</dd></div>
+      <div><dt>Setup</dt><dd data-repo-setup>{{ config.setup_state or 'pending' }}</dd></div>
+    </dl>
+    <p class="inline-hint" data-repo-error hidden></p>
+    <div class="card-links">
+      <a class="btn btn-link" data-actions-link href="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '#' }}" target="_blank" rel="noopener noreferrer">GitHub Actions</a>
+      <a class="btn btn-link" data-workflow-link href="{{ (config.repo_url ~ '/actions/workflows/kochengsdex-rdp.yml') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer">Workflow RDP</a>
+    </div>
+  </article>
+
+  <article class="card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Workflow Runs</span>
+        <h2>Riwayat workflow</h2>
+      </div>
+      <button class="btn btn-link" type="button" data-refresh-runs>Muat ulang</button>
+    </div>
+    <div class="run-list" data-run-list>
+      <div class="empty-state compact"><p>Memuat run workflow…</p></div>
+    </div>
+  </article>
+</section>
+
+<section class="card" id="history">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Sessions</span>
+      <h2>Riwayat sesi RDP</h2>
+    </div>
+  </div>
+  {% if history %}
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead>
+        <tr><th>Run</th><th>Status</th><th>IP</th><th>Mulai</th><th>Berakhir</th><th>Workflow</th></tr>
+      </thead>
+      <tbody>
+        {% for item in history %}
+        <tr>
+          <td class="mono">#{{ item.run_id or '—' }}</td>
+          <td><span class="badge" data-tone="{{ 'ok' if item.active else 'idle' }}">{{ item.status_label }}</span></td>
+          <td class="mono">{{ item.ip or '—' }}</td>
+          <td>{{ item.started_at|human_dt }}</td>
+          <td>{{ item.expires_at|human_dt }}</td>
+          <td>
+            {% if item.workflow_url %}<a class="btn btn-link" href="{{ item.workflow_url }}" target="_blank" rel="noopener noreferrer">Buka</a>{% else %}—{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+  {% else %}
+  <div class="empty-state"><p>Belum ada sesi. Jalankan START RDP dari dashboard.</p></div>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Activity Logs</span>
+      <h2>Aktivitas &amp; error</h2>
+    </div>
+    <span class="inline-hint" data-activity-status></span>
+  </div>
+  <ul class="timeline timeline-wide" data-activity-list>
+    <li class="timeline-empty">Memuat aktivitas…</li>
+  </ul>
+</section>
+
+<script src="{{ url_for('static', filename='js/repository.js') }}" defer></script>
+{% endblock %}

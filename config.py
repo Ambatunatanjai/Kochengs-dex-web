@@ -1,0 +1,133 @@
+"""Konfigurasi aplikasi Kochengsdex Web Control Panel.
+
+Semua nilai sensitif dibaca dari environment. Jangan menaruh token asli di
+file ini maupun di source code.
+"""
+
+from __future__ import annotations
+
+import os
+from datetime import timedelta
+from pathlib import Path
+
+from dotenv import load_dotenv
+
+BASE_DIR = Path(__file__).resolve().parent
+load_dotenv(BASE_DIR / ".env")
+
+
+def env_bool(name: str, default: bool = False) -> bool:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    return value.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def env_int(name: str, default: int) -> int:
+    value = os.getenv(name)
+    if value is None or value == "":
+        return default
+    try:
+        return int(value)
+    except ValueError:
+        return default
+
+
+class Config:
+    """Konfigurasi default untuk development.
+
+    Nilai ini dapat ditimpa lewat environment atau saat unit test.
+    """
+
+    BASE_DIR = BASE_DIR
+    ENV_NAME = os.getenv("APP_ENV", "development").strip().lower()
+
+    # --- Keamanan inti -----------------------------------------------------
+    SECRET_KEY = os.getenv("SECRET_KEY", "")
+    ENCRYPTION_KEY = os.getenv("ENCRYPTION_KEY", "")
+    SESSION_COOKIE_NAME = "kochengsdex_session"
+    SESSION_COOKIE_HTTPONLY = True
+    SESSION_COOKIE_SAMESITE = "Lax"
+    SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", False)
+    PERMANENT_SESSION_LIFETIME = timedelta(hours=env_int("SESSION_HOURS", 12))
+    MAX_CONTENT_LENGTH = 512 * 1024
+    TRUST_PROXY = env_bool("TRUST_PROXY", False)
+    PREFERRED_URL_SCHEME = "https" if env_bool("FORCE_HTTPS", False) else "http"
+
+    # --- GitHub OAuth ------------------------------------------------------
+    GITHUB_CLIENT_ID = os.getenv("GITHUB_CLIENT_ID", "")
+    GITHUB_CLIENT_SECRET = os.getenv("GITHUB_CLIENT_SECRET", "")
+    GITHUB_OAUTH_SCOPES = os.getenv("GITHUB_OAUTH_SCOPES", "read:user user:email repo workflow")
+    GITHUB_OAUTH_CALLBACK_URL = os.getenv("GITHUB_OAUTH_CALLBACK_URL", "")
+    GITHUB_API_URL = os.getenv("GITHUB_API_URL", "https://api.github.com")
+    GITHUB_AUTHORIZE_URL = "https://github.com/login/oauth/authorize"
+    GITHUB_TOKEN_URL = "https://github.com/login/oauth/access_token"
+
+    # --- Penyimpanan -------------------------------------------------------
+    DATABASE_PATH = os.getenv("DATABASE_PATH", str(BASE_DIR / "database" / "kochengsdex.sqlite3"))
+    MIGRATIONS_DIR = str(BASE_DIR / "database" / "migrations")
+    RDP_TEMPLATE_DIR = str(BASE_DIR / "rdp")
+
+    # --- Aturan RDP --------------------------------------------------------
+    DEFAULT_SESSION_MINUTES = env_int("DEFAULT_SESSION_MINUTES", 350)
+    MIN_SESSION_MINUTES = 5
+    MAX_SESSION_MINUTES = 355
+    DEFAULT_RDP_USER = "Kocheng"
+    RDP_WORKFLOW_FILE = "kochengsdex-rdp.yml"
+    RDP_WORKFLOW_NAME = "Kochengsdex RDP Session"
+    RDP_PORT = 3389
+    CONNECTION_FILE = "connection.json"
+    MARKER_FILE = ".kochengsdex.json"
+    RDP_REPO_DESCRIPTION = "Kochengsdex RDP session yang dikelola otomatis oleh Web Control Panel."
+
+    # --- Operasi ----------------------------------------------------------
+    PROVISION_ASYNC = env_bool("PROVISION_ASYNC", True)
+    GITHUB_TIMEOUT = env_int("GITHUB_TIMEOUT", 30)
+    STATUS_REFRESH_SECONDS = env_int("STATUS_REFRESH_SECONDS", 6)
+    RUN_DISCOVERY_ATTEMPTS = env_int("RUN_DISCOVERY_ATTEMPTS", 20)
+    RUN_DISCOVERY_DELAY = float(os.getenv("RUN_DISCOVERY_DELAY", "3"))
+    LOG_CACHE_SECONDS = env_int("LOG_CACHE_SECONDS", 10)
+    MAX_LOG_LINES = env_int("MAX_LOG_LINES", 500)
+    TAILSCALE_KEY_PATTERN = r"^tskey-auth-[A-Za-z0-9]+(?:-[A-Za-z0-9]+)*$"
+
+    # --- Rate limiting ----------------------------------------------------
+    RATELIMIT_ENABLED = env_bool("RATELIMIT_ENABLED", True)
+    RATELIMIT_STORAGE_URI = os.getenv("RATELIMIT_STORAGE_URI", "memory://")
+    RATELIMIT_DEFAULT = os.getenv("RATELIMIT_DEFAULT", "240 per minute;3000 per hour")
+    RATELIMIT_HEADERS_ENABLED = True
+
+    # --- Tampilan ---------------------------------------------------------
+    APP_NAME = "Kochengsdex"
+    APP_TAGLINE = "RDP Control Panel"
+    SUPPORT_URL = os.getenv("SUPPORT_URL", "")
+    BEHIND_PROXY_COUNT = env_int("BEHIND_PROXY_COUNT", 1)
+
+    @classmethod
+    def validate(cls) -> list[str]:
+        """Mengembalikan daftar masalah konfigurasi (kosong jika valid)."""
+
+        problems: list[str] = []
+        if not cls.SECRET_KEY or len(cls.SECRET_KEY) < 32:
+            problems.append(
+                "SECRET_KEY wajib diisi minimal 32 karakter. Buat dengan: "
+                'python -c "import secrets; print(secrets.token_urlsafe(48))"'
+            )
+        if not cls.ENCRYPTION_KEY:
+            problems.append(
+                "ENCRYPTION_KEY wajib diisi. Buat dengan: "
+                'python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"'
+            )
+        else:
+            try:
+                from cryptography.fernet import Fernet
+
+                Fernet(cls.ENCRYPTION_KEY.encode("utf-8"))
+            except Exception:
+                problems.append("ENCRYPTION_KEY tidak valid. Gunakan kunci Fernet 32 byte (base64 urlsafe).")
+        if not cls.GITHUB_CLIENT_ID or not cls.GITHUB_CLIENT_SECRET:
+            problems.append("GITHUB_CLIENT_ID dan GITHUB_CLIENT_SECRET diperlukan untuk login GitHub OAuth.")
+        return problems
+
+    @classmethod
+    def oauth_configured(cls) -> bool:
+        return bool(cls.GITHUB_CLIENT_ID and cls.GITHUB_CLIENT_SECRET)

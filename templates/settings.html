@@ -1,0 +1,260 @@
+{% extends "base.html" %}
+{% block title %}Settings{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Configuration</span>
+    <h1>Settings</h1>
+    <p class="page-sub">Kredensial disimpan terenkripsi di backend dan tidak pernah dikirim kembali ke browser.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-tone="{{ 'ok' if config.credentials.github_configured and config.credentials.tailscale_saved else 'warn' }}">
+      <span class="status-dot"></span>
+      <span>{{ 'Siap' if config.credentials.github_configured and config.credentials.tailscale_saved else 'Belum lengkap' }}</span>
+    </span>
+  </div>
+</div>
+
+<form class="settings-form" data-config-form autocomplete="off">
+  <section class="card form-section">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">01 · GitHub</span>
+        <h2>Koneksi GitHub</h2>
+      </div>
+      <span class="badge" data-tone="{{ 'ok' if config.credentials.github_configured else 'idle' }}">
+        {{ 'Terhubung' if config.credentials.github_configured else 'Belum terhubung' }}
+      </span>
+    </div>
+
+    <div class="account-line">
+      {% if current_user['avatar_url'] %}
+      <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="42" height="42" referrerpolicy="no-referrer">
+      {% endif %}
+      <div>
+        <strong>@{{ current_user['login'] }}</strong>
+        <span>
+          {% if config.credentials.oauth_linked %}OAuth aktif{% else %}OAuth tidak tersedia{% endif %}
+          {% if config.credentials.pat_saved %} · PAT tersimpan{% endif %}
+        </span>
+      </div>
+      <span class="badge" data-tone="{{ 'ok' if config.credentials.oauth_linked else 'warn' }}">
+        {{ config.credentials.oauth_scopes or 'scope tidak diketahui' }}
+      </span>
+    </div>
+
+    <label class="field">
+      <span class="field-label">Personal Access Token <em>opsional</em></span>
+      <input type="password" name="github_token" data-github-token
+             placeholder="{{ 'Tersimpan — isi hanya untuk mengganti' if config.credentials.pat_saved else 'ghp_… atau github_pat_…' }}"
+             autocomplete="new-password" spellcheck="false">
+      <span class="field-help">
+        Kosongkan untuk memakai OAuth GitHub yang sedang login. Token hanya dipakai server.
+        {% if config.credentials.pat_login %}Token terakhir: @{{ config.credentials.pat_login }}.{% endif %}
+      </span>
+    </label>
+
+    <div class="form-row">
+      <button class="btn btn-ghost" type="button" data-test="github">Uji koneksi GitHub</button>
+      <span class="test-result" data-result="github" aria-live="polite"></span>
+    </div>
+
+    <details class="help-block">
+      <summary>Izin token yang dibutuhkan</summary>
+      <div>
+        <p><strong>Classic PAT:</strong> scope <code>repo</code> dan <code>workflow</code>.</p>
+        <p><strong>Fine-grained PAT:</strong> Administration (write) untuk membuat repository,
+          Contents (write), Actions (write), Secrets (write), dan Workflows (write) pada
+          repository yang dibuat. Metode paling sederhana tetap OAuth saat login.</p>
+      </div>
+    </details>
+  </section>
+
+  <section class="card form-section">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">02 · Tailscale</span>
+        <h2>Tailscale Auth Key</h2>
+      </div>
+      <span class="badge" data-tone="{{ 'ok' if config.credentials.tailscale_saved else 'idle' }}">
+        {{ 'Tersimpan' if config.credentials.tailscale_saved else 'Belum ada' }}
+      </span>
+    </div>
+
+    <label class="field">
+      <span class="field-label">Auth key <em>{{ 'sudah tersimpan — kosongkan untuk mempertahankan' if config.credentials.tailscale_saved else 'wajib' }}</em></span>
+      <input type="password" name="tailscale_auth_key" data-tailscale-key
+             placeholder="tskey-auth-…" autocomplete="new-password" spellcheck="false">
+      <span class="field-help">
+        Buat di Tailscale Admin Console → Settings → Keys → Generate auth key.
+        Gunakan key reusable dengan masa berlaku yang cukup. Key tidak akan ditampilkan lagi.
+      </span>
+    </label>
+
+    <div class="form-row">
+      <button class="btn btn-ghost" type="button" data-test="tailscale">Uji auth key</button>
+      <span class="test-result" data-result="tailscale" aria-live="polite"></span>
+    </div>
+    <p class="inline-hint">Validasi memeriksa format dan keterjangkauan server Tailscale. Keanggotaan tailnet diverifikasi saat runner bergabung.</p>
+  </section>
+
+  <section class="card form-section">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">03 · Repository</span>
+        <h2>Repository tujuan</h2>
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <label class="field">
+        <span class="field-label">Nama repository</span>
+        <input type="text" name="repo_name" value="{{ config.repo_name or 'kochengsdex-rdp' }}"
+               maxlength="100" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" spellcheck="false">
+        <span class="field-help">Dibuat di akun GitHub Anda: <span class="mono" data-repo-preview>{{ current_user['login'] }}/{{ config.repo_name or 'kochengsdex-rdp' }}</span></span>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Visibilitas</span>
+        <select name="repo_visibility">
+          <option value="private" {{ 'selected' if not config.repo_visibility or config.repo_visibility == 'private' }}>Private (disarankan)</option>
+          <option value="public" {{ 'selected' if config.repo_visibility == 'public' }}>Public</option>
+        </select>
+        <span class="field-help">Private menjaga workflow, log, dan metadata tetap tertutup.</span>
+      </label>
+    </div>
+  </section>
+
+  <section class="card form-section">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">04 · RDP</span>
+        <h2>Akun dan durasi sesi</h2>
+      </div>
+    </div>
+
+    <div class="form-grid">
+      <label class="field">
+        <span class="field-label">Username RDP</span>
+        <input type="text" name="rdp_username" value="{{ config.rdp_username or 'Kocheng' }}"
+               maxlength="20" required pattern="[A-Za-z0-9][A-Za-z0-9._-]*" spellcheck="false">
+        <span class="field-help">Akun lokal Windows pada runner. Tidak boleh nama akun sistem.</span>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Password RDP <em>kosongkan untuk mempertahankan / generate</em></span>
+        <input type="password" name="rdp_password" data-rdp-password
+               placeholder="{{ 'Tersimpan — isi untuk mengganti' if config.configured else 'Pilih generate atau isi manual' }}"
+               minlength="12" maxlength="64" autocomplete="new-password" spellcheck="false">
+        <span class="field-help">Minimal 12 karakter. Disimpan dengan enkripsi, tidak pernah masuk repository, connection.json, atau log.</span>
+      </label>
+
+      <label class="field">
+        <span class="field-label">Durasi sesi (menit)</span>
+        <input type="number" name="session_minutes" min="5" max="{{ max_session_minutes }}"
+               value="{{ config.session_minutes or default_session_minutes }}" required>
+        <span class="field-help">Maksimum {{ max_session_minutes }} menit (batas runner GitHub).</span>
+      </label>
+
+      <label class="field checkbox-field">
+        <input type="checkbox" name="generate_password" value="1" {{ 'checked' if not config.configured }}>
+        <span>
+          <strong>Generate password otomatis</strong>
+          <span>Buat password acak 20 karakter saat disimpan. Password baru berlaku pada sesi berikutnya.</span>
+        </span>
+      </label>
+    </div>
+
+    {% if rdp_session and rdp_session.active %}
+    <div class="alert alert-warning">
+      Sesi RDP sedang aktif. Username, password, dan nama repository tidak dapat diubah
+      sampai sesi dihentikan.
+    </div>
+    {% endif %}
+  </section>
+
+  <div class="form-actions">
+    <button class="btn btn-primary btn-lg" type="submit">Simpan konfigurasi</button>
+    <a class="btn btn-ghost" href="{{ url_for('dashboard.dashboard') }}">Kembali ke dashboard</a>
+    <span class="save-status" data-save-status aria-live="polite"></span>
+  </div>
+</form>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Security</span>
+      <h2>Sesi login</h2>
+    </div>
+    <button class="btn btn-ghost" type="button" data-revoke-sessions>Hentikan sesi lain</button>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Mulai</th><th>Kedaluwarsa</th><th>IP</th><th>Perangkat</th><th>Status</th></tr></thead>
+      <tbody>
+        {% for item in login_sessions %}
+        <tr>
+          <td>{{ item.created_at|human_dt }}</td>
+          <td>{{ item.expires_at|human_dt }}</td>
+          <td class="mono">{{ item.ip or '—' }}</td>
+          <td class="truncate">{{ item.user_agent or '—' }}</td>
+          <td>
+            {% if item.revoked_at %}<span class="badge" data-tone="idle">Dihentikan</span>
+            {% elif item.id == session.get('sid') %}<span class="badge" data-tone="ok">Sesi ini</span>
+            {% else %}<span class="badge">Aktif</span>{% endif %}
+          </td>
+        </tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Audit</span>
+      <h2>Audit log</h2>
+    </div>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table">
+      <thead><tr><th>Waktu</th><th>Aksi</th><th>Detail</th><th>IP</th></tr></thead>
+      <tbody>
+        {% for row in audit_rows %}
+        <tr>
+          <td>{{ row.created_at|human_dt }}</td>
+          <td class="mono">{{ row.action }}</td>
+          <td>{{ row.detail or '—' }}</td>
+          <td class="mono">{{ row.ip or '—' }}</td>
+        </tr>
+        {% else %}
+        <tr><td colspan="4">Belum ada audit log.</td></tr>
+        {% endfor %}
+      </tbody>
+    </table>
+  </div>
+</section>
+
+<section class="card danger-zone">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Danger Zone</span>
+      <h2>Hapus konfigurasi</h2>
+    </div>
+  </div>
+  <p class="danger-copy">
+    Menghapus konfigurasi akan menghapus password RDP tersimpan, Tailscale auth key,
+    dan personal access token. Sesi RDP harus dihentikan terlebih dahulu.
+  </p>
+  <label class="checkbox-field inline">
+    <input type="checkbox" data-delete-repo>
+    <span>Hapus juga repository GitHub beserta seluruh isinya</span>
+  </label>
+  <button class="btn btn-danger" type="button" data-delete-config>Hapus konfigurasi</button>
+</section>
+
+<script src="{{ url_for('static', filename='js/settings.js') }}" defer></script>
+{% endblock %}

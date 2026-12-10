@@ -1,0 +1,245 @@
+{% extends "base.html" %}
+{% block title %}Dashboard{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head" data-dashboard
+     data-configured="{{ 'true' if config.configured else 'false' }}"
+     data-repo-full="{{ config.repo_full_name or '' }}"
+     data-repo-url="{{ config.repo_url or '' }}"
+     data-actions-url="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '' }}">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> RDP Control Center</span>
+    <h1>Halo, {{ current_user['name'] or current_user['login'] }}.</h1>
+    <p class="page-sub">Kelola sesi Windows RDP Anda. Semua proses berjalan di repository GitHub milik Anda.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-status-pill data-tone="idle">
+      <span class="status-dot"></span>
+      <span data-status-label>{{ session.status_label if session else 'Belum ada sesi' }}</span>
+    </span>
+    <a class="btn btn-ghost" href="{{ url_for('dashboard.monitor') }}">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" aria-hidden="true"><path d="M4 6h16M4 12h10M4 18h7" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+      Live monitor
+    </a>
+  </div>
+</div>
+
+{% if not config.configured %}
+<section class="callout callout-accent" data-setup-callout>
+  <div>
+    <strong>Konfigurasi belum lengkap.</strong>
+    <p>Hubungkan GitHub, simpan Tailscale auth key, dan tentukan akun RDP untuk memulai.</p>
+  </div>
+  <a class="btn btn-primary" href="{{ url_for('dashboard.settings') }}">Buka konfigurasi</a>
+</section>
+{% endif %}
+
+<section class="dashboard-grid">
+  <article class="card control-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">RDP Control</span>
+        <h2 data-status-heading>{{ session.status_label if session else 'Siap memulai sesi baru' }}</h2>
+      </div>
+      <span class="status-badge" data-status-badge data-tone="idle">{{ (session.status if session else 'idle')|upper }}</span>
+    </div>
+
+    <p class="control-note" data-status-note>
+      {% if session and session.progress_note %}{{ session.progress_note }}
+      {% elif session and session.error %}{{ session.error }}
+      {% else %}Tekan START RDP untuk membuat repository privat, mengunggah proyek Kochengsdex, dan menjalankan workflow.{% endif %}
+    </p>
+
+    <div class="control-meta">
+      <div>
+        <span>Durasi sesi</span>
+        <strong data-session-duration>{{ config.session_minutes or default_session_minutes }} menit</strong>
+      </div>
+      <div>
+        <span>Workflow</span>
+        <strong>Kochengsdex RDP Session</strong>
+      </div>
+      <div>
+        <span>Runner</span>
+        <strong>GitHub-hosted · Windows</strong>
+      </div>
+    </div>
+
+    <div class="phase-list" data-phase-list>
+      {% for phase in phases %}
+      <div class="phase-item" data-phase-key="{{ phase.key }}" data-state="{{ phase.state }}">
+        <span class="phase-marker" aria-hidden="true"></span>
+        <span class="phase-label">{{ phase.label }}</span>
+        <span class="phase-state">
+          {% if phase.state == 'done' %}Selesai
+          {% elif phase.state == 'active' %}Berjalan
+          {% elif phase.state == 'error' %}Gagal
+          {% else %}Menunggu{% endif %}
+        </span>
+      </div>
+      {% endfor %}
+    </div>
+
+    <div class="control-actions">
+      <button class="btn btn-primary btn-lg" type="button" data-action="start">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+        START RDP
+      </button>
+      <button class="btn btn-ghost" type="button" data-action="stop">STOP RDP</button>
+      <button class="btn btn-ghost" type="button" data-action="restart">RESTART</button>
+      <a class="btn btn-link" data-workflow-link href="{{ session.workflow_url if session and session.workflow_url else (config.repo_url ~ '/actions') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer" {% if not session or not session.workflow_url %}hidden{% endif %}>
+        Lihat workflow
+      </a>
+    </div>
+    <p class="inline-hint" data-action-hint>START memerlukan konfigurasi yang valid. STOP menunggu konfirmasi GitHub sebelum dinyatakan berhenti.</p>
+  </article>
+
+  <article class="card connection-card" data-connection-card>
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Connection Information</span>
+        <h2>Detail koneksi RDP</h2>
+      </div>
+      <span class="badge" data-connection-badge data-tone="idle">Menunggu</span>
+    </div>
+
+    <div class="empty-state" data-connection-empty>
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 21h8M12 17v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </div>
+      <p>Informasi koneksi muncul setelah workflow menyatakan RDP siap.</p>
+    </div>
+
+    <div data-connection-body hidden>
+      <div class="connection-hero">
+        <span>Tailscale IP</span>
+        <strong data-conn-ip>—</strong>
+        <button class="icon-btn" type="button" data-copy-field="ip" aria-label="Salin IP">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg>
+        </button>
+      </div>
+
+      <dl class="connection-grid">
+        <div><dt>Hostname</dt><dd data-conn-hostname>—</dd></div>
+        <div><dt>Port</dt><dd><span data-conn-port>3389</span></dd></div>
+        <div><dt>Username</dt><dd class="with-action"><span data-conn-username>—</span><button class="icon-btn" type="button" data-copy-field="username" aria-label="Salin username"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
+        <div><dt>Password</dt><dd class="with-action"><span data-conn-password class="mono">••••••••••</span><button class="icon-btn" type="button" data-reveal-password aria-label="Tampilkan password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7"/></svg></button><button class="icon-btn" type="button" data-copy-field="password" aria-label="Salin password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
+        <div><dt>Mulai</dt><dd data-conn-started>—</dd></div>
+        <div><dt>Kedaluwarsa</dt><dd data-conn-expires>—</dd></div>
+        <div class="span-2"><dt>Sisa waktu</dt><dd data-conn-remaining>—</dd></div>
+      </dl>
+
+      <div class="connection-actions">
+        <button class="btn btn-primary" type="button" data-copy-all>Salin semua informasi</button>
+        <button class="btn btn-ghost" type="button" data-open-guide>Panduan koneksi</button>
+      </div>
+      <p class="inline-hint" data-password-hint>Password hanya ditampilkan kepada pemilik sesi yang terautentikasi.</p>
+    </div>
+  </article>
+
+  <article class="card repo-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Repository Information</span>
+        <h2>Repository Anda</h2>
+      </div>
+      <span class="badge" data-repo-badge>{{ 'Privat' if config.repo_visibility == 'private' else 'Publik' if config.repo_visibility else '—' }}</span>
+    </div>
+    <dl class="mini-grid">
+      <div><dt>Repository</dt><dd data-repo-name>{{ config.repo_full_name or 'Belum dikonfigurasi' }}</dd></div>
+      <div><dt>GitHub</dt><dd>@{{ current_user['login'] }}</dd></div>
+      <div><dt>Status</dt><dd data-repo-state>{{ config.setup_state or 'pending' }}</dd></div>
+      <div><dt>Token</dt><dd data-token-source>{{ (config.credentials.github_source or 'belum ada')|upper }}</dd></div>
+    </dl>
+    <div class="card-links">
+      <a class="btn btn-ghost" data-repo-link href="{{ config.repo_url or '#' }}" target="_blank" rel="noopener noreferrer" {% if not config.repo_url %}hidden{% endif %}>Buka repository</a>
+      <a class="btn btn-link" href="{{ url_for('dashboard.repository_page') }}">Detail repository</a>
+    </div>
+  </article>
+
+  <article class="card session-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Session</span>
+        <h2>Metadata sesi</h2>
+      </div>
+    </div>
+    <dl class="mini-grid">
+      <div><dt>Run ID</dt><dd data-session-run>{{ session.run_id if session and session.run_id else '—' }}</dd></div>
+      <div><dt>Dimulai</dt><dd data-session-started>{{ session.started_at|human_dt if session else '—' }}</dd></div>
+      <div><dt>Berakhir</dt><dd data-session-expires>{{ session.expires_at|human_dt if session else '—' }}</dd></div>
+      <div><dt>Batas</dt><dd>{{ config.session_minutes or default_session_minutes }} menit</dd></div>
+    </dl>
+    <div class="session-meter" aria-hidden="true">
+      <span data-session-meter></span>
+    </div>
+    <p class="inline-hint">Runner GitHub bersifat sementara. Sesi berakhir otomatis saat batas waktu tercapai.</p>
+  </article>
+</section>
+
+<section class="lower-grid">
+  <article class="card activity-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Activity</span>
+        <h2>Aktivitas terbaru</h2>
+      </div>
+      <a class="btn btn-link" href="{{ url_for('dashboard.repository_page') }}#history">Riwayat lengkap</a>
+    </div>
+    <ul class="timeline" data-activity-list>
+      {% for item in activity %}
+      <li class="timeline-item" data-level="{{ item.level }}">
+        <span class="timeline-dot"></span>
+        <div>
+          <p>{{ item.message }}</p>
+          <small>{{ item.created_at|human_dt }} · {{ item.source }}</small>
+        </div>
+      </li>
+      {% else %}
+      <li class="timeline-empty">Belum ada aktivitas.</li>
+      {% endfor %}
+    </ul>
+  </article>
+
+  <article class="card log-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Live Log</span>
+        <h2>Log workflow</h2>
+      </div>
+      <div class="log-tools">
+        <button class="icon-btn" type="button" data-log-pause title="Jeda auto-scroll" aria-label="Jeda auto-scroll">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
+        </button>
+        <a class="btn btn-link" href="{{ url_for('dashboard.monitor') }}">Buka monitor</a>
+      </div>
+    </div>
+    <pre class="log-output" data-log-output aria-live="off"><span class="log-placeholder">Log akan muncul saat workflow berjalan.</span></pre>
+    <div class="log-footer">
+      <span data-log-meta>Menunggu workflow</span>
+      <span class="live-flag" data-live-flag data-tone="idle"><span></span> LIVE</span>
+    </div>
+  </article>
+</section>
+
+<dialog class="guide-modal" data-guide-dialog>
+  <form method="dialog" class="guide-inner">
+    <div class="guide-head">
+      <span class="card-kicker">Panduan</span>
+      <h2>Menghubungkan ke RDP</h2>
+      <button class="icon-btn" value="close" type="submit" aria-label="Tutup">✕</button>
+    </div>
+    <ol class="guide-steps">
+      <li><strong>Pasang Tailscale</strong><span>Gunakan akun tailnet yang sama dengan auth key yang Anda simpan.</span></li>
+      <li><strong>Pastikan perangkat terhubung</strong><span>Jalankan <code>tailscale status</code> dan cari hostname sesi.</span></li>
+      <li><strong>Buka RDP client</strong><span>Windows: <code>mstsc /v:IP:PORT</code>. macOS: Microsoft Remote Desktop.</span></li>
+      <li><strong>Masuk</strong><span>Gunakan username dan password pada kartu koneksi. Jangan bagikan password.</span></li>
+      <li><strong>Akhiri sesi</strong><span>Tekan STOP RDP. Runner akan berhenti dan kredensial tidak lagi berlaku.</span></li>
+    </ol>
+    <p class="inline-hint">RDP tidak diekspos ke internet publik; koneksi hanya lewat tailnet.</p>
+  </form>
+</dialog>
+
+<script src="{{ url_for('static', filename='js/dashboard.js') }}" defer></script>
+{% endblock %}

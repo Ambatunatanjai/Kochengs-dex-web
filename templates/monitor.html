@@ -1,0 +1,86 @@
+{% extends "base.html" %}
+{% block title %}Live Monitor{% endblock %}
+{% block body_class %}app-page monitor-page{% endblock %}
+
+{% block content %}
+<div class="page-head" data-monitor
+     data-configured="{{ 'true' if session else 'false' }}"
+     data-run-id="{{ session.run_id if session and session.run_id else '' }}">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Live Monitoring</span>
+    <h1>Monitor RDP</h1>
+    <p class="page-sub">Status workflow, tahapan instalasi, dan log GitHub Actions yang sudah disaring dari kredensial.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-status-pill data-tone="idle">
+      <span class="status-dot"></span>
+      <span data-status-label>{{ session.status_label if session else 'Belum ada sesi' }}</span>
+    </span>
+    <a class="btn btn-ghost" href="{{ url_for('dashboard.dashboard') }}">Kembali</a>
+  </div>
+</div>
+
+<section class="monitor-grid">
+  <aside class="monitor-side">
+    <article class="card">
+      <div class="card-head">
+        <div>
+          <span class="card-kicker">Pipeline</span>
+          <h2>Tahapan</h2>
+        </div>
+      </div>
+      <div class="phase-list" data-phase-list>
+        <div class="phase-item" data-phase-key="repository"><span class="phase-marker"></span><span class="phase-label">Repository GitHub siap</span><span class="phase-state">Menunggu</span></div>
+        <div class="phase-item" data-phase-key="workflow"><span class="phase-marker"></span><span class="phase-label">Workflow dijalankan</span><span class="phase-state">Menunggu</span></div>
+        <div class="phase-item" data-phase-key="windows"><span class="phase-marker"></span><span class="phase-label">Instalasi Windows</span><span class="phase-state">Menunggu</span></div>
+        <div class="phase-item" data-phase-key="rdp"><span class="phase-marker"></span><span class="phase-label">Konfigurasi Remote Desktop</span><span class="phase-state">Menunggu</span></div>
+        <div class="phase-item" data-phase-key="tailscale"><span class="phase-marker"></span><span class="phase-label">Koneksi Tailscale</span><span class="phase-state">Menunggu</span></div>
+        <div class="phase-item" data-phase-key="ready"><span class="phase-marker"></span><span class="phase-label">RDP siap digunakan</span><span class="phase-state">Menunggu</span></div>
+      </div>
+      <p class="inline-hint" data-progress-note>{{ session.progress_note if session and session.progress_note else 'Menunggu sesi dimulai…' }}</p>
+    </article>
+
+    <article class="card">
+      <div class="card-head">
+        <div>
+          <span class="card-kicker">Connection</span>
+          <h2>Ringkasan</h2>
+        </div>
+      </div>
+      <dl class="mini-grid single">
+        <div><dt>Status</dt><dd data-monitor-status>{{ session.status_label if session else '—' }}</dd></div>
+        <div><dt>IP Tailscale</dt><dd class="mono" data-monitor-ip>{{ session.ip or '—' if session else '—' }}</dd></div>
+        <div><dt>Hostname</dt><dd data-monitor-hostname>{{ session.hostname or '—' if session else '—' }}</dd></div>
+        <div><dt>Run ID</dt><dd class="mono" data-monitor-run>{{ session.run_id if session and session.run_id else '—' }}</dd></div>
+        <div><dt>Kedaluwarsa</dt><dd data-monitor-expires>{{ session.expires_at|human_dt if session else '—' }}</dd></div>
+      </dl>
+      <div class="card-links">
+        <a class="btn btn-ghost" href="{{ session.workflow_url if session and session.workflow_url else '#' }}" data-monitor-workflow target="_blank" rel="noopener noreferrer" {% if not session or not session.workflow_url %}hidden{% endif %}>Lihat workflow</a>
+        <a class="btn btn-link" href="{{ url_for('dashboard.dashboard') }}">Detail koneksi</a>
+      </div>
+    </article>
+  </aside>
+
+  <article class="card monitor-log-card">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Workflow Log</span>
+        <h2>Output terbaru</h2>
+      </div>
+      <div class="log-tools">
+        <button class="icon-btn" type="button" data-log-pause title="Jeda auto-scroll" aria-label="Jeda auto-scroll">
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>
+        </button>
+        <span class="live-flag" data-live-flag data-tone="idle"><span></span> LIVE</span>
+      </div>
+    </div>
+    <pre class="log-output log-output-tall" data-log-output aria-live="off"><span class="log-placeholder">Log akan muncul saat workflow berjalan.</span></pre>
+    <div class="log-footer">
+      <span data-log-meta>Menunggu workflow</span>
+      <span data-log-count></span>
+    </div>
+  </article>
+</section>
+
+<script src="{{ url_for('static', filename='js/monitor.js') }}" defer></script>
+{% endblock %}

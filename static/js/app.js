@@ -1,0 +1,225 @@
+/* Kochengsdex Web Control Panel - utilitas bersama */
+(function () {
+  "use strict";
+
+  const csrfToken = document.querySelector('meta[name="csrf-token"]')?.getAttribute("content") || "";
+
+  class ApiError extends Error {
+    constructor(message, status, payload) {
+      super(message);
+      this.name = "ApiError";
+      this.status = status;
+      this.payload = payload || null;
+    }
+  }
+
+  async function api(path, options = {}) {
+    const method = (options.method || "GET").toUpperCase();
+    const headers = { Accept: "application/json", ...(options.headers || {}) };
+    const init = { method, credentials: "same-origin", headers, cache: "no-store" };
+
+    if (options.body !== undefined && options.body !== null) {
+      headers["Content-Type"] = "application/json";
+      init.body = JSON.stringify(options.body);
+    }
+    if (method !== "GET" && method !== "HEAD") {
+      headers["X-CSRF-Token"] = csrfToken;
+    }
+    if (options.signal) init.signal = options.signal;
+
+    let response;
+    try {
+      response = await fetch(path, init);
+    } catch (error) {
+      if (error && error.name === "AbortError") throw error;
+      throw new ApiError("Tidak dapat terhubung ke server.", 0);
+    }
+
+    let payload = null;
+    const contentType = response.headers.get("content-type") || "";
+    if (contentType.includes("application/json")) {
+      try {
+        payload = await response.json();
+      } catch (error) {
+        payload = null;
+      }
+    }
+
+    if (!response.ok) {
+      if (response.status === 401) {
+        const target = new URL("/login", window.location.origin);
+        window.location.assign(target.toString());
+        throw new ApiError("Sesi login berakhir.", 401, payload);
+      }
+      const message = (payload && payload.error) || `Permintaan gagal (HTTP ${response.status}).`;
+      throw new ApiError(message, response.status, payload);
+    }
+    return payload;
+  }
+
+  function toast(message, type = "info", timeout = 5200) {
+    const stack = document.querySelector("[data-toast-stack]");
+    if (!stack) return;
+    const node = document.createElement("div");
+    node.className = `toast toast-${type}`;
+    node.setAttribute("role", "status");
+    node.textContent = message;
+    stack.appendChild(node);
+    window.setTimeout(() => {
+      node.style.opacity = "0";
+      window.setTimeout(() => node.remove(), 240);
+    }, timeout);
+  }
+
+  async function copyText(text, label = "Disalin ke clipboard.") {
+    if (!text) {
+      toast("Tidak ada data untuk disalin.", "error");
+      return false;
+    }
+    try {
+      if (navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text);
+      } else {
+        const area = document.createElement("textarea");
+        area.value = text;
+        area.setAttribute("readonly", "");
+        area.style.position = "fixed";
+        area.style.opacity = "0";
+        document.body.appendChild(area);
+        area.select();
+        document.execCommand("copy");
+        area.remove();
+      }
+      toast(label, "success", 2600);
+      return true;
+    } catch (error) {
+      toast("Gagal menyalin. Salin secara manual.", "error");
+      return false;
+    }
+  }
+
+  function confirmAction({ title = "Konfirmasi", message = "Lanjutkan tindakan ini?", accept = "Ya, lanjutkan", danger = false } = {}) {
+    const dialog = document.querySelector("[data-confirm-dialog]");
+    if (!dialog || typeof dialog.showModal !== "function") {
+      return Promise.resolve(window.confirm(message));
+    }
+    const titleNode = dialog.querySelector("[data-confirm-title]");
+    const messageNode = dialog.querySelector("[data-confirm-message]");
+    const acceptButton = dialog.querySelector("[data-confirm-accept]");
+    if (titleNode) titleNode.textContent = title;
+    if (messageNode) messageNode.textContent = message;
+    if (acceptButton) {
+      acceptButton.textContent = accept;
+      acceptButton.classList.toggle("btn-danger", danger);
+      acceptButton.classList.toggle("btn-primary", !danger);
+    }
+    dialog.returnValue = "";
+    return new Promise((resolve) => {
+      const handleClose = () => {
+        dialog.removeEventListener("close", handleClose);
+        resolve(dialog.returnValue === "confirm");
+      };
+      dialog.addEventListener("close", handleClose);
+      dialog.showModal();
+    });
+  }
+
+  function parseDate(value) {
+    if (!value) return null;
+    const date = new Date(value);
+    return Number.isNaN(date.getTime()) ? null : date;
+  }
+
+  function formatDateTime(value) {
+    const date = parseDate(value);
+    if (!date) return "—";
+    return new Intl.DateTimeFormat("id-ID", {
+      day: "2-digit",
+      month: "short",
+      year: "numeric",
+      hour: "2-digit",
+      minute: "2-digit",
+    }).format(date);
+  }
+
+  function formatDuration(totalSeconds) {
+    const seconds = Math.max(0, Number(totalSeconds) || 0);
+    if (seconds <= 0) return "0 menit";
+    const hours = Math.floor(seconds / 3600);
+    const minutes = Math.floor((seconds % 3600) / 60);
+    if (hours > 0) return `${hours} jam ${minutes} menit`;
+    if (minutes > 0) return `${minutes} menit`;
+    return `${Math.floor(seconds)} detik`;
+  }
+
+  function statusTone(session) {
+    if (!session) return "idle";
+    if (session.active) return "active";
+    if (session.error || ["failure", "startup_failure"].includes(session.conclusion)) return "error";
+    if (session.status === "completed") {
+      return session.conclusion === "cancelled" ? "idle" : "ok";
+    }
+    if (session.status === "provisioning" || session.status === "queued") return "warn";
+    return "idle";
+  }
+
+  function setText(selector, value, root = document) {
+    const node = root.querySelector(selector);
+    if (node) node.textContent = value == null || value === "" ? "—" : value;
+  }
+
+  function show(node, visible) {
+    if (!node) return;
+    node.hidden = !visible;
+  }
+
+  function initShell() {
+    const navToggle = document.querySelector("[data-nav-toggle]");
+    const nav = document.querySelector("[data-nav]");
+    if (navToggle && nav) {
+      navToggle.addEventListener("click", () => {
+        const open = nav.classList.toggle("is-open");
+        navToggle.setAttribute("aria-expanded", String(open));
+      });
+    }
+
+    const userToggle = document.querySelector("[data-user-toggle]");
+    const dropdown = document.querySelector("[data-user-dropdown]");
+    if (userToggle && dropdown) {
+      const close = () => {
+        dropdown.hidden = true;
+        userToggle.setAttribute("aria-expanded", "false");
+      };
+      userToggle.addEventListener("click", (event) => {
+        event.stopPropagation();
+        const next = dropdown.hidden;
+        dropdown.hidden = !next;
+        userToggle.setAttribute("aria-expanded", String(next));
+      });
+      document.addEventListener("click", (event) => {
+        if (!dropdown.hidden && !dropdown.contains(event.target)) close();
+      });
+      document.addEventListener("keydown", (event) => {
+        if (event.key === "Escape") close();
+      });
+    }
+  }
+
+  document.addEventListener("DOMContentLoaded", initShell);
+
+  window.KDS = {
+    api,
+    ApiError,
+    csrfToken,
+    toast,
+    copyText,
+    confirmAction,
+    formatDateTime,
+    formatDuration,
+    formatRelative: (value) => formatDateTime(value),
+    statusTone,
+    setText,
+    show,
+    parseDate,
+  };
+})();

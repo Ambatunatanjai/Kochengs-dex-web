@@ -1,0 +1,268 @@
+from __future__ import annotations
+
+import json
+from datetime import datetime, timedelta, timezone
+
+from conftest import login_client, save_config
+
+from web import db
+
+PASSWORD = "VeryStrongPassword1"
+FULL_NAME = "alice/kochengsdex-rdp"
+
+
+def start(client, csrf):
+    response = client.post("/api/start", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 202, response.get_json()
+    return response.get_json()["session"]
+
+
+def test_full_provisioning_flow(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    assert save_config(client, rdp_password=PASSWORD).status_code == 200
+
+    session = start(client, csrf)
+    assert session["active"] is True
+    assert session["run_id"] is not None
+
+    repo = fake_github.repos[FULL_NAME]
+    assert repo["private"] is True
+    assert repo["owner"]["login"] == "alice"
+
+    files = fake_github.files[FULL_NAME]
+    assert ".kochengsdex.json" in files
+    assert ".github/workflows/kochengsdex-rdp.yml" in files
+    assert "scripts/setup.ps1" in files
+    assert "assets/kochengsdex-wallpaper.jpg" in files
+
+    marker = json.loads(files[".kochengsdex.json"])
+    assert marker["managed_by"] == "kochengsdex-web-control-panel"
+
+    secrets = fake_github.secrets[FULL_NAME]
+    assert secrets["RDP_PASSWORD"] == PASSWORD
+    assert secrets["RDP_USER"] == "Kocheng"
+    assert secrets["SESSION_MINUTES"] == "60"
+    assert secrets["TS_AUTHKEY"].startswith("tskey-auth-")
+
+    assert fake_github.workflow_permissions[FULL_NAME]["default_workflow_permissions"] == "write"
+    assert fake_github.dispatched == [(FULL_NAME, "kochengsdex-rdp.yml", "main")]
+
+    with app.app_context():
+        row = db.query_one("SELECT * FROM rdp_sessions WHERE user_id = ?", (user_id,))
+        assert row["run_id"] == session["run_id"]
+        assert row["repo_full_name"] == FULL_NAME
+        assert row["password_ciphertext"] is not None
+
+
+def test_ready_connection_and_password_reveal(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME, ip="100.101.102.103")
+
+    status = client.get("/api/status").get_json()
+    session = status["session"]
+    assert session["active"] is True
+    assert session["connection_ready"] is True
+    assert session["ip"] == "100.101.102.103"
+    assert session["status_label"] == "RDP aktif"
+    assert {phase["key"]: phase["state"] for phase in status["phases"]}["ready"] == "done"
+    assert status["phases"][-1]["state"] == "done"
+
+    hidden = client.get("/api/connection").get_json()
+    assert hidden["available"] is True
+    assert hidden["password"] is None
+    assert hidden["password_available"] is False
+
+    revealed = client.get("/api/connection?reveal=1").get_json()
+    assert revealed["active"] is True
+    assert revealed["password"] == PASSWORD
+    assert revealed["username"] == "Kocheng"
+    assert revealed["port"] == 3389
+
+    with app.app_context():
+        audit = db.query_one(
+            "SELECT action FROM audit_logs WHERE user_id = ? AND action = 'connection_password_revealed'",
+            (user_id,),
+        )
+        assert audit is not None
+
+
+def test_workflow_logs_are_redacted(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+
+    fake_github.log_text = (
+        "==> Creating the desktop account\n"
+        f"password is {PASSWORD}\n"
+        "TS_AUTHKEY=tskey-auth-secretsecret123456\n"
+        "token ghp_abcdefghijklmnopqrstuvwxyz0123456789\n"
+    )
+
+    response = client.get("/api/logs")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["available"] is True
+    text = "\n".join(payload["lines"])
+    assert "[redacted]" in text
+    assert PASSWORD not in text
+    assert "tskey-auth-secretsecret" not in text
+    assert "ghp_abcdefghijklmnopqrstuvwxyz" not in text
+
+    body = response.get_data(as_text=True)
+    assert PASSWORD not in body
+
+
+def test_stop_requires_github_confirmation(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+    assert client.get("/api/status").get_json()["session"]["active"] is True
+
+    response = client.post("/api/stop", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["confirmed"] is True
+    assert payload["active"] is False
+    assert fake_github.cancelled
+
+    connection = client.get("/api/connection?reveal=1").get_json()
+    assert connection["available"] is True
+    assert connection["active"] is False
+    assert connection["password"] is None
+
+    status = client.get("/api/status").get_json()["session"]
+    assert status["status"] == "completed"
+    assert status["active"] is False
+    assert status["status_label"] == "Sesi dihentikan"
+
+
+def test_stop_does_not_claim_success_without_confirmation(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start(client, csrf)
+    fake_github.cancel_effective = False
+
+    response = client.post("/api/stop", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["confirmed"] is False
+    assert payload["active"] is True
+    assert payload["status"] != "completed"
+    assert "menunggu konfirmasi" in payload["message"].lower()
+
+    fake_github.cancel_effective = True
+    second = client.post("/api/stop", headers={"X-CSRF-Token": csrf}).get_json()
+    assert second["confirmed"] is True
+
+
+def test_restart_stops_then_dispatches_new_run(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    first = start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+
+    response = client.post("/api/restart", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 202
+    second = response.get_json()["session"]
+    assert second["run_id"] != first["run_id"]
+    assert len(fake_github.dispatched) == 2
+    assert len(fake_github.cancelled) == 1
+
+
+def test_sync_uploads_files_without_overwriting_connection(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client)
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+    fake_github.files[FULL_NAME]["connection.json"] = b"sentinel-connection"
+
+    response = client.post("/api/repository/sync", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["repository"]["full_name"] == FULL_NAME
+    assert fake_github.files[FULL_NAME]["connection.json"] == b"sentinel-connection"
+    assert ".github/workflows/kochengsdex-rdp.yml" in fake_github.files[FULL_NAME]
+
+
+def test_active_session_blocks_sensitive_config_changes(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start(client, csrf)
+
+    changed = save_config(client, rdp_password="AnotherStrongPassword2")
+    assert changed.status_code == 400
+    assert "Hentikan sesi" in changed.get_json()["error"]
+
+    deleted = client.post("/api/config/delete", headers={"X-CSRF-Token": csrf}, json={})
+    assert deleted.status_code == 409
+
+
+def test_delete_configuration_and_repository(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    assert client.post("/api/repository/sync", headers={"X-CSRF-Token": csrf}).status_code == 200
+    assert FULL_NAME in fake_github.repos
+
+    response = client.post(
+        "/api/config/delete",
+        headers={"X-CSRF-Token": csrf},
+        json={"delete_repository": "1"},
+    )
+    assert response.status_code == 200
+    assert response.get_json()["repo_deleted"] is True
+    assert FULL_NAME not in fake_github.repos
+
+    with app.app_context():
+        assert db.query_one("SELECT 1 FROM rdp_configs WHERE user_id = ?", (user_id,)) is None
+        assert db.query_one("SELECT 1 FROM credentials WHERE user_id = ? AND kind = 'tailscale'", (user_id,)) is None
+        assert (
+            db.query_one("SELECT 1 FROM credentials WHERE user_id = ? AND kind = 'github_oauth'", (user_id,))
+            is not None
+        )
+
+    status = client.get("/api/status").get_json()
+    assert status["config"]["configured"] is False
+    assert status["session"] is None
+
+
+def test_stop_without_session_is_confirmed(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    response = client.post("/api/stop", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    assert response.get_json()["confirmed"] is True
+
+
+def test_second_start_is_rejected_while_active(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client)
+    start(client, csrf)
+
+    second = client.post("/api/start", headers={"X-CSRF-Token": csrf})
+    assert second.status_code == 409
+    assert "aktif" in second.get_json()["error"]
+
+
+def test_stale_cancelling_session_without_run_is_cleared(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    save_config(client)
+    old = (datetime.now(timezone.utc) - timedelta(minutes=45)).isoformat(timespec="seconds")
+
+    with app.app_context():
+        cursor = db.execute(
+            "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, cancel_requested, created_at) "
+            "VALUES (?, 'cancelling', 'cancelling', 'stuck', 1, ?)",
+            (user_id, old),
+        )
+        stale_id = int(cursor.lastrowid)
+
+    session = start(client, csrf)
+    assert session["run_id"] is not None
+
+    with app.app_context():
+        stale = db.query_one("SELECT status, conclusion FROM rdp_sessions WHERE id = ?", (stale_id,))
+        assert stale["status"] == "cancelled"
+        assert stale["conclusion"] == "cancelled"

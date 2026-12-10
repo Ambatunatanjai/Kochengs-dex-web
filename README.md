@@ -1,0 +1,219 @@
+# Kochengsdex Web Control Panel
+
+Panel web multi-user untuk membuat dan mengelola sesi **Windows Remote Desktop**
+melalui GitHub Actions. Setiap pengguna login dengan GitHub, menyimpan
+konfigurasi Tailscale, lalu panel secara otomatis:
+
+1. membuat repository privat milik pengguna,
+2. mengunggah proyek Kochengsdex RDP (workflow, `scripts/setup.ps1`, wallpaper),
+3. mengatur Actions secrets (`TS_AUTHKEY`, `RDP_USER`, `RDP_PASSWORD`,
+   `SESSION_MINUTES`),
+4. menjalankan workflow `Kochengsdex RDP Session`,
+5. memantau log dan status secara langsung,
+6. menampilkan IP Tailscale, port, username, password, hostname, waktu mulai,
+   dan waktu kedaluwarsa.
+
+Tidak ada port RDP yang dibuka ke internet publik. Desktop hanya dapat dijangkau
+melalui tailnet Tailscale pengguna.
+
+> **Status**: aplikasi Flask + Jinja2 + HTML/CSS/JavaScript murni. Tidak ada
+> React/Next/Vue/Node di frontend. Database awal SQLite dan seluruh akses data
+> terpusat di `web/db.py` agar mudah dipindahkan ke PostgreSQL.
+
+## Fitur
+
+- Login GitHub OAuth dengan scope `read:user user:email repo workflow`.
+- Isolasi penuh per akun GitHub: repository, token, sesi, log, dan audit.
+- Token, Tailscale auth key, dan password RDP dienkripsi dengan Fernet di
+  backend. Browser tidak pernah menerima token atau ciphertext.
+- CSRF protection, rate limiting, security headers/CSP, cookie `HttpOnly`
+  `SameSite=Lax`, dan audit log.
+- Provisioning otomatis dengan progress per tahap.
+- Monitoring log GitHub Actions dengan penyaringan kredensial.
+- Tombol START / STOP / RESTART. STOP baru dinyatakan berhasil setelah GitHub
+  mengonfirmasi workflow berhenti.
+- Tombol salin IP/username/password dan panduan koneksi RDP.
+- Satu sesi aktif per pengguna, dijaga oleh partial unique index di database.
+- Template proyek RDP dapat disinkronkan ulang tanpa menimpa `connection.json`
+  milik sesi berjalan.
+- Health check `/healthz`, Dockerfile, docker-compose, dan konfigurasi Gunicorn.
+
+## Arsitektur singkat
+
+```text
+Browser (HTML/CSS/JS)
+   │  cookie sesi + X-CSRF-Token
+   ▼
+Flask app factory (web/__init__.py)
+   ├── auth        : GitHub OAuth, sesi login, revoke session
+   ├── dashboard   : halaman + JSON API
+   ├── rdp         : provisioning, monitoring, stop/restart, log redaction
+   ├── github      : REST client repository, secrets, workflow, log
+   ├── tailscale   : validasi format auth key + keterjangkauan server
+   ├── security    : CSRF, header, audit, session
+   └── db          : SQLite helper + migrasi
+   ▼
+SQLite (users, credentials, rdp_configs, rdp_sessions, logs)
+   │
+   └── worker thread per START → GitHub API
+                                  ├── repository + commit file proyek
+                                  ├── Actions secrets
+                                  └── workflow_dispatch
+```
+
+`rdp/` adalah template proyek yang diunggah ke repository setiap pengguna.
+Folder `Kochengs-dex-main/` hanya referensi lokal dan tidak di-commit.
+
+## Menjalankan secara lokal
+
+Prasyarat: Python 3.11+ (disarankan 3.12), akses internet ke GitHub dan
+Tailscale.
+
+```bash
+python -m venv .venv
+# Windows
+.venv\Scripts\activate
+# Linux/macOS
+source .venv/bin/activate
+
+pip install -r requirements.txt
+copy .env.example .env      # Windows
+cp .env.example .env        # Linux/macOS
+```
+
+Buat kunci keamanan:
+
+```bash
+python -c "import secrets; print('SECRET_KEY=' + secrets.token_urlsafe(48))"
+python -c "from cryptography.fernet import Fernet; print('ENCRYPTION_KEY=' + Fernet.generate_key().decode())"
+```
+
+Atau gunakan CLI setelah app dapat dimuat:
+
+```bash
+python -m flask --app wsgi:app generate-keys
+python -m flask --app wsgi:app check-config
+```
+
+Isi `.env` minimal:
+
+```ini
+APP_ENV=development
+SECRET_KEY=...
+ENCRYPTION_KEY=...
+GITHUB_CLIENT_ID=...
+GITHUB_CLIENT_SECRET=...
+SESSION_COOKIE_SECURE=0
+RATELIMIT_ENABLED=1
+DATABASE_PATH=./database/kochengsdex.sqlite3
+```
+
+Jalankan:
+
+```bash
+python app.py
+```
+
+Buka <http://127.0.0.1:5000/login>.
+
+### Membuat GitHub OAuth App
+
+1. Buka **GitHub → Settings → Developer settings → OAuth Apps → New OAuth App**.
+2. Homepage URL: `http://127.0.0.1:5000` (lokal) atau URL panel produksi.
+3. Authorization callback URL: `http://127.0.0.1:5000/auth/github/callback`
+   (produksi: `https://panel.contoh.com/auth/github/callback`).
+4. Salin Client ID dan Client Secret ke `.env`.
+5. Restart aplikasi.
+
+Jika berada di balik reverse proxy, set `GITHUB_OAUTH_CALLBACK_URL` secara
+eksplisit dan aktifkan `TRUST_PROXY=1`.
+
+### Alternatif Personal Access Token
+
+Pengguna dapat menyimpan PAT di **Settings** (disimpan terenkripsi, dipakai
+sebelum OAuth token). Token harus milik akun yang sedang login.
+
+- **Classic PAT**: scope `repo` dan `workflow`.
+- **Fine-grained PAT**: akses ke repository yang dibuat/dikelola dengan izin
+  Administration (write), Contents (write), Actions (write), Secrets (write),
+  dan Workflows (write).
+
+Cara termudah tetap login OAuth.
+
+## Alur pemakaian
+
+1. Login dengan GitHub.
+2. Buka **Settings**:
+   - simpan Tailscale auth key (buat di Tailscale Admin Console → Settings →
+     Keys),
+   - tentukan nama repository, visibilitas, username RDP, durasi sesi,
+   - pilih generate password atau isi password manual (minimal 12 karakter).
+3. Kembali ke **Dashboard** dan tekan **START RDP**.
+4. Ikuti tahapan dan log di dashboard atau **Live Monitor**.
+5. Setelah status **RDP aktif**, buka **Panduan koneksi** dan salin detail
+   koneksi. Sambungkan perangkat ke tailnet yang sama, lalu jalankan:
+   `mstsc /v:<IP>:3389`.
+6. Tekan **STOP RDP** untuk menghentikan. Status berhenti hanya final setelah
+   GitHub mengonfirmasi pembatalan workflow.
+
+## API ringkas
+
+Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
+`X-CSRF-Token` (nilai dari `<meta name="csrf-token">`).
+
+| Method | Path | Fungsi |
+| --- | --- | --- |
+| GET | `/api/status` | user, config, sesi terbaru, fase, aktivitas |
+| GET | `/api/connection` | detail koneksi; `?reveal=1` untuk password (pemilik) |
+| GET | `/api/logs` | log workflow yang sudah disaring |
+| GET | `/api/repository` | overview repository + workflow runs |
+| GET | `/api/sessions` | riwayat sesi |
+| GET | `/api/activity` | activity log |
+| POST | `/api/config` | simpan konfigurasi + kredensial |
+| POST | `/api/config/delete` | hapus konfigurasi (opsional repository) |
+| POST | `/api/validate/github` | uji token GitHub |
+| POST | `/api/validate/tailscale` | uji format auth key |
+| POST | `/api/start` | provisioning + dispatch workflow |
+| POST | `/api/stop` | batalkan workflow dan tunggu konfirmasi |
+| POST | `/api/restart` | stop terkonfirmasi lalu start baru |
+| POST | `/api/repository/sync` | unggah ulang file proyek |
+| POST | `/api/auth/revoke-sessions` | logout semua sesi login lain |
+
+## Pengujian
+
+```bash
+pip install -r requirements-dev.txt
+python -m pytest
+python -m ruff check .
+python -m ruff format --check .
+```
+
+Tes menggunakan klien GitHub palsu; tidak membutuhkan token atau jaringan.
+Yang diuji antara lain: OAuth/protected route, CSRF, validasi konfigurasi,
+provisioning end-to-end, isolasi antar pengguna, password reveal, redaksi log,
+STOP tanpa konfirmasi GitHub, restart, sinkronisasi, dan penghapusan repository.
+
+## Deployment
+
+Lihat [docs/DEPLOYMENT.md](docs/DEPLOYMENT.md) untuk Docker, Gunicorn, reverse
+proxy, HTTPS, backup, dan migrasi PostgreSQL. Lihat
+[docs/SECURITY.md](docs/SECURITY.md) untuk model keamanan dan batasan yang perlu
+diketahui.
+
+## Batasan penting
+
+- Tailscale auth key **tidak dapat divalidasi penuh** tanpa memakainya untuk
+  bergabung ke tailnet. Panel memeriksa format dan keterjangkauan server
+  Tailscale; verifikasi sebenarnya terjadi saat runner bergabung.
+- Sesi memakai runner GitHub-hosted. Kuota, ketersediaan runner, dan kebijakan
+  GitHub Actions pengguna tetap berlaku.
+- SQLite cocok untuk deployment kecil/single-node. Untuk banyak worker atau
+  instance, gunakan PostgreSQL dan rate-limit storage Redis.
+- Provisioning berjalan di background thread. Jika proses web dimatikan saat
+  provisioning, sesi yang tertinggal akan ditandai gagal setelah 20 menit.
+- Panel tidak menyimpan atau menampilkan password setelah sesi tidak aktif.
+
+## Lisensi dan atribusi
+
+Proyek RDP asli dipertahankan di folder template `rdp/`. Panel web ini
+mengotomasi penggunaan proyek tersebut per pengguna GitHub.

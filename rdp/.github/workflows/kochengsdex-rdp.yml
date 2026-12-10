@@ -1,0 +1,74 @@
+name: Kochengsdex RDP Session
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: kochengsdex-desktop
+  cancel-in-progress: false
+
+jobs:
+  desktop:
+    name: Kochengsdex Windows desktop
+    runs-on: windows-latest
+    timeout-minutes: 360
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v5
+        with:
+          persist-credentials: true
+
+      - name: Kochengsdex session preflight
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          RDP_USER: ${{ secrets.RDP_USER }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          SESSION_MINUTES: ${{ secrets.SESSION_MINUTES }}
+        run: |
+          $ErrorActionPreference = "Stop"
+
+          Write-Host "========================================"
+          Write-Host "          KOCHENGSDEX DESKTOP"
+          Write-Host "========================================"
+
+          if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+            throw "TS_AUTHKEY is missing. Add it to Settings > Secrets and variables > Actions."
+          }
+
+          $userLabel = if ([string]::IsNullOrWhiteSpace($env:RDP_USER)) {
+            "default account (RDP_USER not set)"
+          } else {
+            "custom account from the RDP_USER secret"
+          }
+          $passwordLabel = if ([string]::IsNullOrWhiteSpace($env:RDP_PASSWORD)) {
+            "one-time password, shown in the connection log"
+          } else {
+            "configured through the RDP_PASSWORD secret"
+          }
+          $minutesLabel = if ([string]::IsNullOrWhiteSpace($env:SESSION_MINUTES)) {
+            "350 (default)"
+          } else {
+            $env:SESSION_MINUTES
+          }
+
+          Write-Host "[Kochengsdex] Tailscale auth key : present"
+          Write-Host "[Kochengsdex] Desktop account    : $userLabel"
+          Write-Host "[Kochengsdex] Account password   : $passwordLabel"
+          Write-Host "[Kochengsdex] Session length     : $minutesLabel minute(s)"
+          Write-Host "[Kochengsdex] Optimizing the desktop and checking readiness before publishing."
+          Write-Host "========================================"
+          Write-Host ""
+
+      - name: Start the Kochengsdex desktop
+        shell: pwsh
+        env:
+          TS_AUTHKEY: ${{ secrets.TS_AUTHKEY }}
+          RDP_USER: ${{ secrets.RDP_USER }}
+          RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
+          SESSION_MINUTES: ${{ secrets.SESSION_MINUTES }}
+        run: ./scripts/setup.ps1

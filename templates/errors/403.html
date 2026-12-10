@@ -1,0 +1,11 @@
+{% extends "base.html" %}
+{% block title %}Akses ditolak{% endblock %}
+{% block main_class %}container page error-page{% endblock %}
+{% block content %}
+<div class="error-card">
+  <span class="error-code">403</span>
+  <h1>Akses ditolak</h1>
+  <p>Anda tidak memiliki izin untuk membuka halaman ini.</p>
+  <a class="btn btn-primary" href="{{ url_for('dashboard.index') }}">Kembali</a>
+</div>
+{% endblock %}

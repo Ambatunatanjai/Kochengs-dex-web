@@ -1,0 +1,167 @@
+"""Application factory Kochengsdex Web Control Panel."""
+
+from __future__ import annotations
+
+import logging
+from datetime import datetime, timezone
+
+from flask import Flask, g, jsonify, render_template, request
+from werkzeug.middleware.proxy_fix import ProxyFix
+
+from config import Config
+
+from . import db, security
+from .extensions import limiter
+from .github import USER_AGENT  # noqa: F401 - memastikan modul dependensi dimuat
+
+
+def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
+    app = Flask(__name__, template_folder="../templates", static_folder="../static")
+    app.config.from_object(config_object)
+    if overrides:
+        app.config.update(overrides)
+
+    problems = []
+    if not app.config.get("SECRET_KEY") or len(str(app.config["SECRET_KEY"])) < 32:
+        problems.append("SECRET_KEY minimal 32 karakter")
+    if not app.config.get("ENCRYPTION_KEY"):
+        problems.append("ENCRYPTION_KEY belum diisi")
+    if problems:
+        raise RuntimeError(
+            "Konfigurasi keamanan belum lengkap: "
+            + ", ".join(problems)
+            + ". Salin .env.example menjadi .env dan isi nilainya."
+        )
+
+    app.json.sort_keys = False
+    app.json.ensure_ascii = False
+    app.config.setdefault("SESSION_COOKIE_NAME", "kochengsdex_session")
+
+    if app.config.get("TRUST_PROXY"):
+        app.wsgi_app = ProxyFix(app.wsgi_app, x_for=int(app.config.get("BEHIND_PROXY_COUNT", 1)), x_proto=1, x_host=1)
+
+    limiter.init_app(app)
+    db.init_app(app)
+    security.init_app(app)
+
+    from . import auth, dashboard, health
+
+    app.register_blueprint(auth.bp)
+    app.register_blueprint(dashboard.bp)
+    app.register_blueprint(health.bp)
+
+    with app.app_context():
+        applied = db.migrate(app)
+        if applied:
+            app.logger.info("Migrasi database diterapkan: %s", ", ".join(applied))
+
+    _register_context(app)
+    _register_error_handlers(app)
+    _register_cli(app)
+
+    app.logger.setLevel(logging.INFO)
+    app.logger.info("Kochengsdex Web Control Panel siap (env=%s)", app.config.get("ENV_NAME"))
+    return app
+
+
+def _register_context(app: Flask) -> None:
+    @app.context_processor
+    def inject_globals():
+        return {
+            "current_user": g.get("user"),
+            "app_name": app.config.get("APP_NAME", "Kochengsdex"),
+            "app_tagline": app.config.get("APP_TAGLINE", "RDP Control Panel"),
+            "support_url": app.config.get("SUPPORT_URL", ""),
+            "oauth_enabled": bool(app.config.get("GITHUB_CLIENT_ID") and app.config.get("GITHUB_CLIENT_SECRET")),
+            "max_session_minutes": app.config.get("MAX_SESSION_MINUTES", 355),
+            "default_session_minutes": app.config.get("DEFAULT_SESSION_MINUTES", 350),
+        }
+
+    @app.template_filter("human_dt")
+    def human_dt(value):
+        if not value:
+            return "—"
+        try:
+            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
+        except ValueError:
+            return str(value)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=timezone.utc)
+        return parsed.astimezone(timezone.utc).strftime("%d %b %Y %H:%M UTC")
+
+    @app.template_filter("initial")
+    def initial(value):
+        text = (value or "").strip()
+        return text[0].upper() if text else "K"
+
+
+def _wants_json() -> bool:
+    return request.path.startswith("/api/") or request.accept_mimetypes.best == "application/json"
+
+
+def _register_error_handlers(app: Flask) -> None:
+    @app.errorhandler(400)
+    def bad_request(error):
+        message = getattr(error, "description", "Permintaan tidak valid.")
+        if _wants_json():
+            return jsonify({"ok": False, "error": message}), 400
+        return render_template("errors/400.html", message=message), 400
+
+    @app.errorhandler(403)
+    def forbidden(error):
+        if _wants_json():
+            return jsonify({"ok": False, "error": "Akses ditolak."}), 403
+        return render_template("errors/403.html"), 403
+
+    @app.errorhandler(404)
+    def not_found(error):
+        if _wants_json():
+            return jsonify({"ok": False, "error": "Endpoint tidak ditemukan."}), 404
+        return render_template("errors/404.html"), 404
+
+    @app.errorhandler(413)
+    def too_large(error):
+        message = "Permintaan terlalu besar."
+        if _wants_json():
+            return jsonify({"ok": False, "error": message}), 413
+        return render_template("errors/400.html", message=message), 413
+
+    @app.errorhandler(429)
+    def rate_limited(error):
+        message = "Terlalu banyak permintaan. Tunggu sebentar lalu coba lagi."
+        if _wants_json():
+            return jsonify({"ok": False, "error": message}), 429
+        return render_template("errors/429.html", message=message), 429
+
+    @app.errorhandler(500)
+    def server_error(error):
+        app.logger.exception("Unhandled server error")
+        message = "Terjadi kesalahan pada server. Silakan coba lagi."
+        if _wants_json():
+            return jsonify({"ok": False, "error": message}), 500
+        return render_template("errors/500.html"), 500
+
+
+def _register_cli(app: Flask) -> None:
+    @app.cli.command("generate-keys")
+    def generate_keys():
+        """Cetak SECRET_KEY dan ENCRYPTION_KEY untuk file .env."""
+
+        import secrets
+
+        from cryptography.fernet import Fernet
+
+        print("SECRET_KEY=" + secrets.token_urlsafe(48))
+        print("ENCRYPTION_KEY=" + Fernet.generate_key().decode("ascii"))
+
+    @app.cli.command("check-config")
+    def check_config():
+        """Validasi konfigurasi environment."""
+
+        problems = Config.validate()
+        if not problems:
+            print("Konfigurasi valid.")
+            return
+        for problem in problems:
+            print("- " + problem)
+        raise SystemExit(1)
