@@ -9,6 +9,7 @@ import sqlite3
 import threading
 import time
 import zipfile
+from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from pathlib import Path
 from typing import Any
@@ -1158,7 +1159,9 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
         phase = "workflow_running"
 
     connection_error = None
-    if status in {"in_progress", "completed"}:
+    # connection.json hanya perlu diambil sampai sesi dinyatakan siap;
+    # setelah itu salinan di DB yang dipakai agar refresh status ringan.
+    if status in {"in_progress", "completed"} and not connection_ready:
         try:
             raw = client.get_file_text(full_name, current_app.config["CONNECTION_FILE"])
             if raw:
@@ -1697,8 +1700,16 @@ def repository_overview(user_id: int, force: bool = False) -> dict[str, Any]:
         "error": None,
     }
     try:
-        client = client_for_user(user_id)
-        repo = client.get_repository(full_name)
+        token, _source = resolve_github_token(user_id)
+        api_url = current_app.config["GITHUB_API_URL"]
+        workflow_file = current_app.config["RDP_WORKFLOW_FILE"]
+
+        def make_client() -> GitHubClient:
+            # Timeout pendek khusus jalur baca: overview tidak boleh
+            # menggantung halaman selama timeout default provisioning.
+            return GitHubClient(token, api_url=api_url, timeout=10)
+
+        repo = make_client().get_repository(full_name)
         payload.update(
             {
                 "full_name": repo.get("full_name"),
@@ -1715,36 +1726,50 @@ def repository_overview(user_id: int, force: bool = False) -> dict[str, Any]:
                 "description": repo.get("description"),
             }
         )
-        try:
-            workflows = client.list_workflows(full_name)
-            payload["workflows"] = [
-                {
-                    "name": item.get("name"),
-                    "path": item.get("path"),
-                    "state": item.get("state"),
-                    "html_url": item.get("html_url"),
-                }
-                for item in workflows
-            ]
-        except GitHubError:
-            payload["workflows"] = []
-        try:
-            runs = client.list_workflow_runs(full_name, current_app.config["RDP_WORKFLOW_FILE"], per_page=15)
-            payload["runs"] = [
-                {
-                    "id": run.get("id"),
-                    "status": run.get("status"),
-                    "conclusion": run.get("conclusion"),
-                    "event": run.get("event"),
-                    "created_at": run.get("created_at"),
-                    "updated_at": run.get("updated_at"),
-                    "html_url": run.get("html_url"),
-                    "display_title": run.get("display_title") or run.get("name"),
-                }
-                for run in runs
-            ]
-        except GitHubError as exc:
-            payload["runs_error"] = str(exc)
+
+        def fetch_workflows():
+            return make_client().list_workflows(full_name)
+
+        def fetch_runs():
+            return make_client().list_workflow_runs(full_name, workflow_file, per_page=15)
+
+        # Workflows & runs diambil paralel: waktu tunggu overview adalah
+        # maksimum satu panggilan lambat, bukan jumlah semuanya.
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            workflows_future = pool.submit(fetch_workflows)
+            runs_future = pool.submit(fetch_runs)
+            try:
+                workflows = workflows_future.result()
+                payload["workflows"] = [
+                    {
+                        "name": item.get("name"),
+                        "path": item.get("path"),
+                        "state": item.get("state"),
+                        "html_url": item.get("html_url"),
+                    }
+                    for item in workflows
+                ]
+            except Exception:
+                payload["workflows"] = []
+            try:
+                runs = runs_future.result()
+                payload["runs"] = [
+                    {
+                        "id": run.get("id"),
+                        "status": run.get("status"),
+                        "conclusion": run.get("conclusion"),
+                        "event": run.get("event"),
+                        "created_at": run.get("created_at"),
+                        "updated_at": run.get("updated_at"),
+                        "html_url": run.get("html_url"),
+                        "display_title": run.get("display_title") or run.get("name"),
+                    }
+                    for run in runs
+                ]
+            except GitHubError as exc:
+                payload["runs_error"] = str(exc)
+            except Exception:
+                payload["runs_error"] = "Gagal membaca riwayat workflow."
     except GitHubError as exc:
         payload["error"] = str(exc)
     except Exception:

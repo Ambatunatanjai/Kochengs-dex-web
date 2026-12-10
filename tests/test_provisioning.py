@@ -307,3 +307,26 @@ def test_stop_confirmed_when_run_no_longer_exists_on_github(app, client, fake_gi
     session = client.get("/api/status").get_json()["session"]
     assert session["status"] == "completed"
     assert session["active"] is False
+
+
+def test_repository_overview_survives_workflow_list_failure(app, client, fake_github, monkeypatch):
+    """Overview tidak boleh gagal total hanya karena daftar workflows gagal:
+    runs tetap dikembalikan dan error utama tetap kosong."""
+    from web.github import GitHubError
+
+    _user_id, csrf = login_client(app, client)
+    save_config(client)
+    start(client, csrf)
+
+    def failing_list_workflows(full_name):
+        raise GitHubError("Server error", status=500)
+
+    monkeypatch.setattr(fake_github, "list_workflows", failing_list_workflows)
+
+    response = client.get("/api/repository?refresh=1")
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["configured"] is True
+    assert payload["error"] is None
+    assert payload["workflows"] == []
+    assert len(payload["runs"]) == 1

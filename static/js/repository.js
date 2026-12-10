@@ -131,6 +131,8 @@
   }
 
   async function loadRepository(force = false) {
+    const loading = document.querySelector("[data-repo-loading]");
+    if (loading) loading.hidden = false;
     try {
       const data = await api(`/api/repository${force ? "?refresh=1" : ""}`);
       renderOverview(data);
@@ -140,7 +142,7 @@
         errorNode.hidden = false;
         errorNode.textContent = error.message;
       }
-      const loading = document.querySelector("[data-repo-loading]");
+      toast(error.message, "error");
       if (loading) loading.hidden = true;
     }
   }

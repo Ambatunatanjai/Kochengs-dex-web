@@ -19,6 +19,7 @@
     logTimer: null,
     ticking: null,
     busy: false,
+    lastFailureKey: null,
   };
 
   const el = {
@@ -130,6 +131,21 @@
     renderActivity(data.activity || []);
     renderRepository(data.config || {});
     renderSessionMeta(current, data.config || {});
+
+    // Kegagalan sesi (termasuk provisioning yang gagal di background)
+    // selalu muncul sebagai notifikasi, sekali per sesi+pesan.
+    if (
+      current &&
+      (current.conclusion === "failure" ||
+        current.conclusion === "startup_failure" ||
+        (current.status === "completed" && current.error))
+    ) {
+      const failureKey = `${current.id}:${current.error || current.conclusion}`;
+      if (state.lastFailureKey !== failureKey) {
+        state.lastFailureKey = failureKey;
+        toast(current.error || "Sesi RDP gagal. Buka Live Monitor untuk melihat log workflow.", "error", 10000);
+      }
+    }
 
     const ready = readyToStart();
     const canStart = !active && !state.busy;

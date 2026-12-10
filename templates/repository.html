@@ -37,7 +37,7 @@
       </div>
       <span class="badge" data-repo-visibility>{{ 'Privat' if config.repo_visibility == 'private' else 'Publik' if config.repo_visibility else '—' }}</span>
     </div>
-    <div class="skeleton-note" data-repo-loading {% if not config.configured %}hidden{% endif %}>Memuat informasi repository dari GitHub…</div>
+    <div class="skeleton-note" data-repo-loading hidden>Memuat informasi repository dari GitHub…</div>
     <dl class="mini-grid">
       <div><dt>Owner</dt><dd data-repo-owner>@{{ current_user['login'] }}</dd></div>
       <div><dt>Default branch</dt><dd data-repo-branch>—</dd></div>
