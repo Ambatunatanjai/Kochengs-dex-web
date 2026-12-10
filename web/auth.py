@@ -201,10 +201,7 @@ def _store_oauth_credential(user_id: int, token: str, profile: dict[str, Any]) -
     )
 
 
-@bp.get("/login")
-def login():
-    if g.get("user") is not None:
-        return redirect(url_for("dashboard.index"))
+def _render_auth_page(register_mode: bool = False):
     return render_template(
         "login.html",
         oauth_configured=current_app.config["GITHUB_CLIENT_ID"] and current_app.config["GITHUB_CLIENT_SECRET"],
@@ -212,8 +209,26 @@ def login():
             current_app.config.get("GOOGLE_CLIENT_ID") and current_app.config.get("GOOGLE_CLIENT_SECRET")
         ),
         banned_notice=session.get("account_banned") == "1",
+        register_mode=register_mode,
         next=request.args.get("next", ""),
     )
+
+
+@bp.get("/login")
+def login():
+    if g.get("user") is not None:
+        return redirect(url_for("dashboard.index"))
+    return _render_auth_page(register_mode=False)
+
+
+@bp.get("/register")
+def register():
+    # Aplikasi ini OAuth-only (tidak ada kata sandi): halaman registrasi
+    # adalah halaman yang sama dengan mode buat-akun. Akun untuk user
+    # baru dibuat otomatis pada callback OAuth (GitHub maupun Google).
+    if g.get("user") is not None:
+        return redirect(url_for("dashboard.index"))
+    return _render_auth_page(register_mode=True)
 
 
 @bp.get("/auth/github")

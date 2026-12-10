@@ -326,9 +326,28 @@
     });
   }
 
+  function initOAuthButtons() {
+    // Loading state untuk tombol OAuth: klik pertama menandai tombol
+    // sibuk (klik ganda diabaikan) lalu navigasi ke endpoint OAuth
+    // berjalan seperti biasa.
+    document.querySelectorAll("[data-oauth-start]").forEach((button) => {
+      button.addEventListener("click", () => {
+        if (button.classList.contains("is-loading")) return;
+        button.classList.add("is-loading");
+        button.setAttribute("aria-busy", "true");
+        const label = button.querySelector(".btn-label");
+        if (label && !label.dataset.original) {
+          label.dataset.original = label.textContent;
+          label.textContent = "Menghubungkan ke Google…";
+        }
+      });
+    });
+  }
+
   document.addEventListener("DOMContentLoaded", () => {
     initShell();
     initPasswordToggles();
+    initOAuthButtons();
   });
 
   window.KDS = {

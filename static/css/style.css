@@ -1314,3 +1314,21 @@ body.nav-is-open { overflow: hidden; }
   .hero-preview .preview-card { animation: none; }
   .service-card:hover, .feature-card:hover { transform: none; }
 }
+
+/* Google OAuth buttons: selalu terlihat, state fokus/loading jelas. */
+.btn-google:focus-visible { outline: 2px solid var(--accent-2); outline-offset: 2px; }
+.btn-google:active { transform: translateY(1px); }
+.btn.is-loading { opacity: 0.72; pointer-events: none; }
+.public-header-actions { display: flex; align-items: center; gap: 10px; margin-left: auto; }
+.public-nav { margin-left: 0; }
+.btn-label-short { display: none; }
+.auth-switch { text-align: center; color: var(--muted); font-size: 0.88rem; margin: 16px 0 0; }
+.landing-cta-actions { justify-content: center; margin-bottom: 0; }
+@media (max-width: 720px) {
+  .public-header .btn-label-full { display: none; }
+  .public-header .btn-label-short { display: inline; }
+}
+@media (max-width: 480px) {
+  .public-header .btn { padding: 8px 10px; }
+  .public-header-actions { gap: 8px; }
+}
