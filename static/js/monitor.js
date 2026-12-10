@@ -2,6 +2,7 @@
 (function () {
   "use strict";
 
+  if (!window.KDS) return;
   const { api, toast, formatDateTime, formatDuration, statusTone } = window.KDS;
   const root = document.querySelector("[data-monitor]");
   if (!root) return;

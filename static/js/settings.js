@@ -2,6 +2,9 @@
 (function () {
   "use strict";
 
+  // Bila app.js gagal dimuat, jangan lempar error: biarkan form native
+  // (POST /settings) yang menangani penyimpanan.
+  if (!window.KDS) return;
   const { api, toast, confirmAction, setText } = window.KDS;
   const form = document.querySelector("[data-config-form]");
   if (!form) return;

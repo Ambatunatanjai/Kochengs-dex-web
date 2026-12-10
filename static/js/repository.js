@@ -2,6 +2,7 @@
 (function () {
   "use strict";
 
+  if (!window.KDS) return;
   const { api, toast, confirmAction, formatDateTime } = window.KDS;
   const page = document.querySelector("[data-repository-page]");
   if (!page) return;

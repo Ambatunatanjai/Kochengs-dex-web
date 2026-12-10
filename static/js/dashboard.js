@@ -2,6 +2,7 @@
 (function () {
   "use strict";
 
+  if (!window.KDS) return;
   const { api, toast, confirmAction, formatDateTime, formatDuration, statusTone, setText, show } = window.KDS;
 
   const root = document.querySelector("[data-dashboard]");

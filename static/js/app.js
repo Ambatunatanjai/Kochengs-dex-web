@@ -224,6 +224,19 @@
         if (event.key === "Escape") closeNav();
       });
     }
+
+    document.querySelectorAll("[data-logout-form]").forEach((logoutForm) => {
+      logoutForm.addEventListener("submit", async (event) => {
+        event.preventDefault();
+        const confirmed = await confirmAction({
+          title: "Logout dari Kochengsdex?",
+          message: "Anda akan keluar dari sesi ini. Konfigurasi, akun, dan sesi RDP Anda tidak terhapus dan tetap tersedia setelah login kembali.",
+          accept: "Ya, logout",
+          danger: true,
+        });
+        if (confirmed) logoutForm.submit();
+      });
+    });
   }
 
   document.addEventListener("DOMContentLoaded", initShell);

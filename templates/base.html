@@ -7,7 +7,7 @@
   <meta name="theme-color" content="#070b14">
   <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_tagline }}</title>
   <link rel="icon" href="{{ url_for('static', filename='images/logo.svg') }}" type="image/svg+xml">
-  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
+  <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v='3') }}">
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -86,9 +86,9 @@
             <a href="https://github.com/{{ current_user['login'] }}" target="_blank" rel="noopener noreferrer">Profil GitHub</a>
             <a href="{{ url_for('dashboard.settings') }}#account">Akun &amp; keamanan</a>
             <a href="{{ url_for('dashboard.settings') }}">Pengaturan</a>
-            <form method="post" action="{{ url_for('auth.logout') }}">
+            <form method="post" action="{{ url_for('auth.logout') }}" data-logout-form>
               <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-              <button type="submit" class="danger-link">Logout</button>
+              <button type="submit" class="danger-link"><svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>Logout</button>
             </form>
           </div>
         </div>
@@ -111,6 +111,12 @@
           <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
           {% endif %}
         </a>
+        <form method="post" action="{{ url_for('auth.logout') }}" data-logout-form class="logout-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+          <button type="submit" class="icon-btn" aria-label="Logout" title="Logout">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"/><path d="M16 17l5-5-5-5M21 12H9"/></svg>
+          </button>
+        </form>
       </header>
   {% else %}
   <header class="public-header">
@@ -202,7 +208,7 @@
     </form>
   </dialog>
 
-  <script src="{{ url_for('static', filename='js/app.js') }}" defer></script>
+  <script src="{{ url_for('static', filename='js/app.js', v='3') }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

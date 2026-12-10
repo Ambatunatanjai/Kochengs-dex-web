@@ -368,3 +368,60 @@ def test_updating_other_fields_preserves_tailscale_key(app, client, fake_github,
         config = rdp.public_config(user_id)
         assert config["session_minutes"] == 120
         assert config["ready_to_start"] is True
+
+
+def test_settings_native_form_post_persists_without_javascript(app, client, fake_github, monkeypatch):
+    """Penyimpanan harus tetap terjadi lewat POST form native (jalur bila
+    JavaScript tidak berjalan di browser), memakai validasi & enkripsi
+    backend yang sama, lalu kembali ke Settings dengan pesan sukses."""
+    monkeypatch.setattr("web.rdp.validate_auth_key", validate_auth_key)
+    user_id, csrf = login_client(app, client)
+    key = "tskey-auth-kNativeForm1234567890"
+
+    response = client.post(
+        "/settings",
+        data={
+            "csrf_token": csrf,
+            "repo_name": "kochengsdex-rdp",
+            "repo_visibility": "private",
+            "rdp_username": "Kocheng",
+            "session_minutes": "90",
+            "tailscale_auth_key": key,
+            "generate_password": "1",
+        },
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Konfigurasi berhasil disimpan." in body
+    assert 'value="90"' in body
+
+    with app.app_context():
+        row = db.query_one("SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'", (user_id,))
+        assert row is not None
+        assert decrypt_text(row["ciphertext"]) == key
+        assert rdp.public_config(user_id)["ready_to_start"] is True
+
+
+def test_settings_native_form_post_shows_real_validation_error(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+
+    response = client.post(
+        "/settings",
+        data={
+            "csrf_token": csrf,
+            "repo_name": "bad name",
+            "repo_visibility": "private",
+            "rdp_username": "Kocheng",
+            "session_minutes": "60",
+            "tailscale_auth_key": "tskey-auth-test-key-1234567890",
+            "generate_password": "1",
+        },
+        follow_redirects=True,
+    )
+    assert response.status_code == 200
+    body = response.get_data(as_text=True)
+    assert "Nama repository" in body
+
+    with app.app_context():
+        assert db.query_one("SELECT 1 FROM rdp_configs WHERE user_id = ?", (user_id,)) is None

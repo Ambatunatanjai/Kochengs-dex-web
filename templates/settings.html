@@ -26,7 +26,8 @@
 </div>
 {% endif %}
 
-<form class="settings-form" data-config-form autocomplete="off">
+<form class="settings-form" data-config-form autocomplete="off" method="post" action="{{ url_for('dashboard.settings_save') }}">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
   <section class="card form-section" id="github">
     <div class="card-head">
       <div>
@@ -265,5 +266,5 @@
   <button class="btn btn-danger" type="button" data-delete-config>Hapus konfigurasi</button>
 </section>
 
-<script src="{{ url_for('static', filename='js/settings.js') }}" defer></script>
+<script src="{{ url_for('static', filename='js/settings.js', v='3') }}" defer></script>
 {% endblock %}

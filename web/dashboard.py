@@ -8,6 +8,7 @@ from typing import Any, Callable
 from flask import (
     Blueprint,
     current_app,
+    flash,
     g,
     jsonify,
     redirect,
@@ -133,6 +134,33 @@ def settings():
         audit_rows=audit_rows,
         active_page="settings",
     )
+
+
+@bp.post("/settings")
+@security.login_required
+@limiter.limit("30 per minute")
+def settings_save():
+    """Penyimpanan konfigurasi jalur native (tanpa JavaScript).
+
+    Form Settings sengaja dapat dikirim sebagai POST form biasa: bila
+    JavaScript gagal dimuat/berjalan di browser, penyimpanan tetap terjadi
+    di server yang sama (validasi & enkripsi identik dengan /api/config),
+    lalu pengguna diarahkan kembali ke Settings dengan pesan flash.
+    Saat JavaScript tersedia, handler submit mengintersep dan memakai
+    /api/config seperti biasa sehingga jalur ini tidak terpakai.
+    """
+    data = {key: value for key, value in request.form.items()}
+    try:
+        rdp.save_configuration(g.user, data)
+    except rdp.ConfigError as exc:
+        flash(str(exc), "error")
+    except EncryptionError:
+        current_app.logger.exception("Gagal menyimpan konfigurasi (enkripsi)")
+        flash("Konfigurasi tidak dapat disimpan karena kredensial gagal dienkripsi. Hubungi administrator.", "error")
+    else:
+        security.audit("config_saved")
+        flash("Konfigurasi berhasil disimpan.", "success")
+    return redirect(url_for("dashboard.settings"))
 
 
 @bp.get("/monitor")

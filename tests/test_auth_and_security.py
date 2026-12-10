@@ -157,6 +157,38 @@ def test_dashboard_lists_specific_missing_configuration(app, client, fake_github
     assert 'data-ready="false"' in body
 
 
+def test_logout_full_flow_preserves_configuration(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    assert save_config(client, csrf=csrf).status_code == 200
+
+    # Logout via form (seperti tombol di menu profil) mengakhiri sesi.
+    response = client.post("/logout", data={"csrf_token": csrf})
+    assert response.status_code == 302
+    assert "/login" in response.headers["Location"]
+
+    # Session lama tidak dapat mengakses halaman privat maupun API.
+    dashboard = client.get("/dashboard")
+    assert dashboard.status_code == 302
+    assert "/login" in dashboard.headers["Location"]
+    assert client.get("/settings").status_code == 302
+    assert client.get("/api/status").status_code == 401
+
+    # Konfigurasi tidak ikut terhapus: login kembali menemukannya utuh.
+    _again_id, _again_csrf = login_client(app, client)
+    status = client.get("/api/status").get_json()
+    assert status["config"]["ready_to_start"] is True
+
+    with app.app_context():
+        row = db.query_one("SELECT 1 FROM rdp_configs WHERE user_id = ?", (user_id,))
+        assert row is not None
+
+
+def test_static_assets_are_versioned(client):
+    body = client.get("/login").get_data(as_text=True)
+    assert "css/style.css?v=" in body
+    assert "js/app.js?v=" in body
+
+
 def test_status_payload_never_contains_secrets(app, client, fake_github):
     user_id, _csrf = login_client(app, client)
     save_config(client, tailscale_auth_key="tskey-auth-supersecret-1234567890", rdp_password="MySecretPassword123")
