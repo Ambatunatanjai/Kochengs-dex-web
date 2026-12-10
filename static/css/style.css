@@ -231,7 +231,6 @@ code {
   background:
     linear-gradient(180deg, rgba(255, 255, 255, 0.025), transparent 42%),
     var(--panel);
-  backdrop-filter: blur(14px);
   box-shadow: var(--shadow-soft);
 }
 .card-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 16px; margin-bottom: 18px; }
@@ -659,7 +658,7 @@ dialog::backdrop { background: rgba(3, 7, 15, 0.72); backdrop-filter: blur(4px);
   padding: 22px 16px 16px;
   border-right: 1px solid var(--border);
   background: rgba(9, 14, 26, 0.88);
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(10px);
   z-index: 50;
 }
 .sidebar-brand { padding: 2px 8px; }
@@ -708,7 +707,7 @@ dialog::backdrop { background: rgba(3, 7, 15, 0.72); backdrop-filter: blur(4px);
   z-index: 40;
   border-bottom: 1px solid var(--border);
   background: rgba(7, 11, 20, 0.72);
-  backdrop-filter: blur(18px) saturate(140%);
+  backdrop-filter: blur(10px);
 }
 .public-header-inner { display: flex; align-items: center; gap: 26px; min-height: 72px; }
 .public-header .brand img { border-radius: 12px; box-shadow: 0 0 24px rgba(99, 102, 241, 0.3); }
@@ -773,7 +772,6 @@ dialog::backdrop { background: rgba(3, 7, 15, 0.72); backdrop-filter: blur(4px);
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.035), transparent 40%), var(--panel-solid);
   box-shadow: var(--shadow);
   overflow: hidden;
-  animation: floaty 7s ease-in-out infinite;
 }
 .preview-head { display: flex; align-items: center; gap: 10px; padding: 13px 18px; border-bottom: 1px solid var(--border); background: rgba(148, 163, 184, 0.04); flex-wrap: wrap; }
 .preview-dots { display: flex; gap: 6px; }
@@ -876,7 +874,6 @@ dialog::backdrop { animation: fadeIn 0.2s ease both; }
   background-size: 800px 100%;
   animation: shimmer 1.4s linear infinite;
 }
-.empty-icon { animation: floaty 5s ease-in-out infinite; }
 :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .test-result li.is-warn::marker { color: var(--warning); }
 .test-result li.is-warn { color: #fde68a; }
@@ -910,7 +907,7 @@ dialog::backdrop { animation: fadeIn 0.2s ease both; }
     padding: 12px 18px;
     border-bottom: 1px solid var(--border);
     background: rgba(7, 11, 20, 0.8);
-    backdrop-filter: blur(16px);
+    backdrop-filter: blur(8px);
     position: sticky;
     top: 0;
     z-index: 40;
@@ -929,6 +926,34 @@ dialog::backdrop { animation: fadeIn 0.2s ease both; }
   .feature-grid, .how-steps { grid-template-columns: 1fr; }
   .flow-arrow { transform: rotate(90deg); }
   .hero-preview { display: none; }
+}
+
+/* --------------------------------------------------------------------------
+   Footer ramping & performa mobile
+   -------------------------------------------------------------------------- */
+.site-footer {
+  padding: 20px 0;
+  border-top: 1px solid var(--border);
+  background: linear-gradient(180deg, rgba(99, 102, 241, 0.05), transparent);
+  font-size: 0.8rem;
+}
+.footer-inner { align-items: center; gap: 10px 28px; }
+.footer-brand { font-size: 0.84rem; font-weight: 600; color: var(--muted); letter-spacing: 0.01em; }
+.footer-note { font-size: 0.74rem; }
+
+@media (max-width: 1024px) {
+  .ambient-orb { width: 300px; height: 300px; filter: blur(50px); }
+  .orb-b { opacity: 0.14; }
+}
+@media (max-width: 720px) {
+  .footer-inner { flex-direction: column; justify-content: center; text-align: center; }
+  .footer-links { justify-content: center; }
+}
+@media (hover: none) {
+  .btn:hover:not(:disabled),
+  .feature-card:hover,
+  .nav-item:hover,
+  .flow-step:hover { transform: none; }
 }
 
 /* --------------------------------------------------------------------------

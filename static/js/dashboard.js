@@ -431,7 +431,12 @@
       button.textContent = "Memproses…";
       button.setAttribute("aria-busy", "true");
     }
-    renderStatus(state.status || { config: {}, phases: [], activity: [] });
+    // Nonaktifkan tombol selama proses tanpa me-render data dummy:
+    // renderStatus dengan payload kosong akan menghapus fase/aktivitas
+    // dari tampilan dan mengacaukan status konfigurasi terakhir.
+    if (el.startBtn) el.startBtn.disabled = true;
+    if (el.stopBtn) el.stopBtn.disabled = true;
+    if (el.restartBtn) el.restartBtn.disabled = true;
     try {
       const data = await api(`/api/${action}`, { method: "POST" });
       toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
@@ -554,6 +559,14 @@
         loadStatus(false);
         loadLogs(false);
       }
+    });
+
+    // Halaman yang dipulihkan dari cache browser (Back/Forward) tidak
+    // menjalankan ulang skrip; muat ulang status agar tidak menampilkan
+    // konfigurasi/sesi kedaluwarsa.
+    window.addEventListener("pageshow", () => {
+      loadStatus(false);
+      loadLogs(false);
     });
 
     state.ticking = window.setInterval(() => {

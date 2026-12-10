@@ -16,7 +16,7 @@ from typing import Any
 from flask import current_app
 
 from . import db
-from .crypto import decrypt_text, encrypt_text, generate_password
+from .crypto import EncryptionError, decrypt_text, encrypt_text, generate_password
 from .github import GitHubClient, GitHubError
 from .tailscale import validate_auth_key
 
@@ -114,6 +114,23 @@ def credential_status(user_id: int) -> dict[str, Any]:
     }
 
 
+def _decryptable(ciphertext: str | None) -> bool:
+    """True bila ciphertext dapat dibuka dengan ENCRYPTION_KEY saat ini.
+
+    Dipakai pemeriksaan kelengkapan: kredensial yang tersimpan tetapi tidak
+    dapat didekripsi (mis. ENCRYPTION_KEY berubah) harus dilaporkan jujur
+    sebagai item yang perlu disimpan ulang, bukan diam-diam dianggap ada
+    lalu gagal samar saat START/provisioning.
+    """
+    if not ciphertext:
+        return False
+    try:
+        decrypt_text(ciphertext)
+        return True
+    except EncryptionError:
+        return False
+
+
 def missing_configuration(user_id: int) -> list[dict[str, Any]]:
     """Daftar konfigurasi yang benar-benar belum tersedia untuk START.
 
@@ -124,7 +141,8 @@ def missing_configuration(user_id: int) -> list[dict[str, Any]]:
     """
     missing: list[dict[str, Any]] = []
 
-    if _credential_row(user_id, "github_pat") is None and _credential_row(user_id, "github_oauth") is None:
+    github_row = _credential_row(user_id, "github_pat") or _credential_row(user_id, "github_oauth")
+    if github_row is None:
         missing.append(
             {
                 "key": "github",
@@ -132,11 +150,28 @@ def missing_configuration(user_id: int) -> list[dict[str, Any]]:
                 "href": "#github",
             }
         )
-    if _credential_row(user_id, "tailscale") is None:
+    elif not _decryptable(github_row["ciphertext"]):
+        missing.append(
+            {
+                "key": "github",
+                "label": "Koneksi GitHub (token tersimpan tidak dapat dibuka — login ulang atau simpan PAT baru)",
+                "href": "#github",
+            }
+        )
+    tailscale_row = _credential_row(user_id, "tailscale")
+    if tailscale_row is None:
         missing.append(
             {
                 "key": "tailscale",
                 "label": "Tailscale auth key",
+                "href": "#tailscale",
+            }
+        )
+    elif not _decryptable(tailscale_row["ciphertext"]):
+        missing.append(
+            {
+                "key": "tailscale",
+                "label": "Tailscale auth key (tersimpan tetapi tidak dapat dibuka — simpan ulang key)",
                 "href": "#tailscale",
             }
         )
@@ -165,6 +200,14 @@ def missing_configuration(user_id: int) -> list[dict[str, Any]]:
         missing.append({"key": "rdp_username", "label": "Username RDP", "href": "#rdp"})
     if not (config["password_ciphertext"] or "").strip():
         missing.append({"key": "rdp_password", "label": "Password RDP", "href": "#rdp"})
+    elif not _decryptable(config["password_ciphertext"]):
+        missing.append(
+            {
+                "key": "rdp_password",
+                "label": "Password RDP (tersimpan tetapi tidak dapat dibuka — atur ulang di Settings)",
+                "href": "#rdp",
+            }
+        )
     if not config["session_minutes"]:
         missing.append({"key": "session_minutes", "label": "Durasi sesi RDP", "href": "#rdp"})
     return missing
@@ -807,6 +850,14 @@ def _provision(app, user_id: int, session_id: int) -> None:
                 ("Penghentian sesi diminta", session_id),
             )
         security_audit(user_id, "rdp_started", f"run={run_id}")
+    except EncryptionError:
+        _mark_session_failed(
+            session_id,
+            user_id,
+            "Kredensial tersimpan tidak dapat dibuka (kemungkinan ENCRYPTION_KEY server berubah). "
+            "Simpan ulang konfigurasi di Settings, lalu coba START lagi.",
+        )
+        security_audit(user_id, "rdp_start_failed", "encryption_key_mismatch")
     except (ConfigError, GitHubError) as exc:
         _mark_session_failed(session_id, user_id, str(exc))
         security_audit(user_id, "rdp_start_failed", str(exc)[:200])

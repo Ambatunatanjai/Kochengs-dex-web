@@ -48,8 +48,8 @@
     </dl>
     <p class="inline-hint" data-repo-error hidden></p>
     <div class="card-links">
-      <a class="btn btn-link" data-actions-link href="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '#' }}" target="_blank" rel="noopener noreferrer">GitHub Actions</a>
-      <a class="btn btn-link" data-workflow-link href="{{ (config.repo_url ~ '/actions/workflows/kochengsdex-rdp.yml') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer">Workflow RDP</a>
+      <a class="btn btn-link" data-actions-link href="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '#' }}" target="_blank" rel="noopener noreferrer" {% if not config.repo_url %}hidden{% endif %}>GitHub Actions</a>
+      <a class="btn btn-link" data-workflow-link href="{{ (config.repo_url ~ '/actions/workflows/kochengsdex-rdp.yml') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer" {% if not config.repo_url %}hidden{% endif %}>Workflow RDP</a>
     </div>
   </article>
 

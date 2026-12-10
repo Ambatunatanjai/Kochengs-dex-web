@@ -195,3 +195,63 @@ def test_failed_save_does_not_partially_persist_credentials(app, client, fake_gi
         pat = db.query_one("SELECT 1 FROM credentials WHERE user_id = ? AND kind = 'github_pat'", (user_id,))
         assert pat is None
         assert db.query_one("SELECT 1 FROM rdp_configs WHERE user_id = ?", (user_id,)) is None
+
+
+def test_save_and_readback_with_real_tailscale_validator(app, client, fake_github, monkeypatch):
+    """Alur lengkap tanpa stub validator: simpan -> tersimpan permanen ->
+    terbaca kembali (dekripsi) -> dikenali lengkap -> START berhasil."""
+    from web.crypto import decrypt_text as decrypt
+
+    monkeypatch.setattr("web.rdp.validate_auth_key", validate_auth_key)
+    user_id, csrf = login_client(app, client)
+    key = "tskey-auth-kExAmPLe1234567890AbCdEf"
+
+    response = save_config(client, tailscale_auth_key=key)
+    assert response.status_code == 200, response.get_json()
+
+    with app.app_context():
+        row = db.query_one("SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'", (user_id,))
+        assert row is not None
+        assert decrypt(row["ciphertext"]) == key
+        config = rdp.public_config(user_id)
+        assert config["ready_to_start"] is True
+        assert config["missing"] == []
+        token, _source = rdp.resolve_github_token(user_id)
+        assert token == "oauth-token"
+
+    # Halaman settings me-render nilai tersimpan (bukti terbaca dari DB).
+    settings_body = client.get("/settings").get_data(as_text=True)
+    assert 'value="kochengsdex-rdp"' in settings_body
+    assert 'value="60"' in settings_body
+    assert "Siap START" in settings_body
+
+    # START memakai konfigurasi yang sama persis dari DB.
+    started = client.post("/api/start", headers={"X-CSRF-Token": csrf})
+    assert started.status_code == 202, started.get_json()
+    assert fake_github.secrets["alice/kochengsdex-rdp"]["TS_AUTHKEY"] == key
+
+
+def test_undecryptable_credentials_are_reported_specifically(app, client, fake_github):
+    from cryptography.fernet import Fernet
+
+    user_id, csrf = login_client(app, client)
+    assert save_config(client).status_code == 200
+
+    foreign = Fernet(Fernet.generate_key())
+    with app.app_context():
+        db.execute(
+            "UPDATE credentials SET ciphertext = ? WHERE user_id = ? AND kind = 'tailscale'",
+            (foreign.encrypt(b"tskey-auth-foreign").decode(), user_id),
+        )
+        db.execute(
+            "UPDATE rdp_configs SET password_ciphertext = ? WHERE user_id = ?",
+            (foreign.encrypt(b"foreign-password").decode(), user_id),
+        )
+        config = rdp.public_config(user_id)
+        assert config["ready_to_start"] is False
+        labels = " | ".join(item["label"] for item in config["missing"])
+        assert "tidak dapat dibuka" in labels
+
+    response = client.post("/api/start", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 400
+    assert "tidak dapat dibuka" in response.get_json()["error"]

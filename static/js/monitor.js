@@ -140,6 +140,8 @@
     if (!document.hidden) tick();
   });
 
+  window.addEventListener("pageshow", () => tick());
+
   window.setInterval(() => {
     if (lastSession?.active && lastSession.expires_at) {
       const remaining = Math.max(0, (new Date(lastSession.expires_at).getTime() - Date.now()) / 1000);
