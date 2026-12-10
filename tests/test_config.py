@@ -309,8 +309,6 @@ def test_database_path_resolution_anchors_relative_paths():
 
 
 def test_tailscale_test_uses_stored_key(app, client, fake_github, monkeypatch):
-    """Test B: tombol Uji Tailscale dengan input kosong memakai key tersimpan
-    (didekripsi di backend) dan hasil berasal dari respons pemeriksaan nyata."""
 
     class FakeResponse:
         status_code = 200
@@ -368,6 +366,34 @@ def test_updating_other_fields_preserves_tailscale_key(app, client, fake_github,
         config = rdp.public_config(user_id)
         assert config["session_minutes"] == 120
         assert config["ready_to_start"] is True
+
+
+def test_native_test_connection_forms_work_without_javascript(app, client, fake_github, monkeypatch):
+    """Uji GitHub/Tailscale jalur form native: hasil validasi nyata dari
+    backend ditampilkan lewat flash setelah redirect."""
+
+    class FakeResponse:
+        status_code = 200
+
+    monkeypatch.setattr("web.tailscale.requests.get", lambda *args, **kwargs: FakeResponse())
+    _user_id, csrf = login_client(app, client)
+    assert save_config(client, csrf=csrf).status_code == 200
+
+    github = client.post(
+        "/settings/test-github",
+        data={"csrf_token": csrf, "github_token": ""},
+        follow_redirects=True,
+    )
+    assert github.status_code == 200
+    assert "Koneksi GitHub valid" in github.get_data(as_text=True)
+
+    tailscale = client.post(
+        "/settings/test-tailscale",
+        data={"csrf_token": csrf, "tailscale_auth_key": ""},
+        follow_redirects=True,
+    )
+    assert tailscale.status_code == 200
+    assert "lolos validasi" in tailscale.get_data(as_text=True)
 
 
 def test_settings_native_form_post_persists_without_javascript(app, client, fake_github, monkeypatch):

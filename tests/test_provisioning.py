@@ -330,3 +330,38 @@ def test_repository_overview_survives_workflow_list_failure(app, client, fake_gi
     assert payload["error"] is None
     assert payload["workflows"] == []
     assert len(payload["runs"]) == 1
+
+
+def test_native_dashboard_actions_work_without_javascript(app, client, fake_github):
+    """START/STOP/RESTART jalur form native: tetap menjalankan aksi nyata
+    ke backend dan menampilkan hasilnya lewat flash, tanpa JavaScript."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+
+    started = client.post("/dashboard/start", data={"csrf_token": csrf}, follow_redirects=True)
+    assert started.status_code == 200
+    # Mode sinkron pada tes: run langsung ditemukan sehingga pesannya
+    # "Workflow RDP dijalankan."; mode async produksi memakai pesan
+    # "Provisioning dimulai...". Keduanya bukti flash tampil.
+    started_body = started.get_data(as_text=True)
+    assert "Workflow RDP dijalankan" in started_body or "Provisioning dimulai" in started_body
+    assert len(fake_github.dispatched) == 1
+
+    stopped = client.post("/dashboard/stop", data={"csrf_token": csrf}, follow_redirects=True)
+    assert stopped.status_code == 200
+    assert "GitHub mengonfirmasi sesi RDP telah berhenti" in stopped.get_data(as_text=True)
+
+    restarted = client.post("/dashboard/restart", data={"csrf_token": csrf}, follow_redirects=True)
+    assert restarted.status_code == 200
+    assert len(fake_github.dispatched) == 2
+
+
+def test_repository_page_refresh_renders_runs_server_side(app, client, fake_github):
+    """Tanpa JavaScript, ?refresh=1 me-render riwayat workflow dari server."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+
+    body = client.get("/repository?refresh=1").get_data(as_text=True)
+    assert "#1001" in body
+    assert "Kochengsdex RDP Session" in body

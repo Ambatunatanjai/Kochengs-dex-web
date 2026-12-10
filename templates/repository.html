@@ -59,10 +59,31 @@
         <span class="card-kicker">Workflow Runs</span>
         <h2>Riwayat workflow</h2>
       </div>
-      <button class="btn btn-link" type="button" data-refresh-runs>Muat ulang</button>
+      <a class="btn btn-link" data-refresh-runs href="{{ url_for('dashboard.repository_page', refresh='1') }}">Muat ulang</a>
     </div>
     <div class="run-list" data-run-list>
-      <div class="empty-state compact"><p>Memuat run workflow…</p></div>
+      {% if overview and overview.runs %}
+        {% for run in overview.runs %}
+        <div class="run-item">
+          <div>
+            <strong>#{{ run.id }} · {{ run.display_title or 'Kochengsdex RDP Session' }}</strong>
+            <div class="run-meta">
+              <span class="badge" data-tone="{{ 'active' if run.status == 'in_progress' else 'warn' if run.status in ('queued', 'waiting') else 'ok' if run.conclusion == 'success' else 'error' if run.conclusion in ('failure', 'timed_out', 'startup_failure') else 'idle' }}">{{ run.conclusion or run.status }}</span>
+              <small>{{ run.created_at|human_dt }}</small>
+            </div>
+          </div>
+          <div class="run-meta">
+            {% if run.html_url %}<a class="btn btn-link" href="{{ run.html_url }}" target="_blank" rel="noopener noreferrer">Buka</a>{% endif %}
+          </div>
+        </div>
+        {% endfor %}
+      {% elif overview and overview.get('runs_error') %}
+        <div class="empty-state compact"><p>{{ overview.runs_error }}</p></div>
+      {% elif overview and overview.get('error') %}
+        <div class="empty-state compact"><p>{{ overview.error }}</p></div>
+      {% else %}
+        <div class="empty-state compact"><p>Klik “Muat ulang” untuk memuat riwayat workflow dari GitHub.</p></div>
+      {% endif %}
     </div>
   </article>
 </section>

@@ -105,10 +105,17 @@ def dashboard():
 def repository_page():
     config = rdp.public_config(g.user["id"])
     history = rdp.session_history(g.user["id"], limit=15)
+    # ?refresh=1 memuat overview dari GitHub langsung di server (jalur
+    # tanpa JavaScript); tanpa parameter halaman dirender dari konfigurasi
+    # lokal dan data segar diambil JS seperti biasa.
+    overview = None
+    if request.args.get("refresh") == "1":
+        overview = rdp.repository_overview(g.user["id"], force=True)
     return render_template(
         "repository.html",
         config=config,
         history=history,
+        overview=overview,
         active_page="repository",
     )
 
@@ -161,6 +168,108 @@ def settings_save():
         security.audit("config_saved")
         flash("Konfigurasi berhasil disimpan.", "success")
     return redirect(url_for("dashboard.settings"))
+
+
+def _native_validation_flash(kind: str):
+    """Jalankan validasi (GitHub/Tailscale) untuk form native tanpa JS."""
+    try:
+        if kind == "github":
+            payload = _github_validation(g.user, request.form.get("github_token", ""))
+            security.audit("github_token_validated", f"source={payload['source']} valid={payload['valid']}")
+            if payload["valid"]:
+                flash(f"Koneksi GitHub valid: terhubung sebagai @{payload['login']}.", "success")
+            else:
+                failed = next((item for item in payload["checks"] if not item["ok"]), None)
+                flash((failed or {}).get("message") or payload["message"], "error")
+            return redirect(url_for("dashboard.settings", _anchor="github"))
+
+        payload = _tailscale_validation(g.user, request.form.get("tailscale_auth_key", ""))
+        security.audit("tailscale_key_validated", f"source={payload['source']} valid={payload['valid']}")
+        if payload["valid"]:
+            flash(payload["message"], "success")
+        else:
+            failed = next((item for item in payload["checks"] if not item["ok"]), None)
+            flash((failed or {}).get("message") or payload["message"], "error")
+        return redirect(url_for("dashboard.settings", _anchor="tailscale"))
+    except (rdp.ConfigError, GitHubError) as exc:
+        flash(str(exc), "error")
+    except EncryptionError:
+        current_app.logger.exception("Validasi kredensial gagal (enkripsi)")
+        flash("Kredensial tersimpan tidak dapat dibuka. Simpan ulang di Settings.", "error")
+    anchor = "github" if kind == "github" else "tailscale"
+    return redirect(url_for("dashboard.settings", _anchor=anchor))
+
+
+@bp.post("/settings/test-github")
+@security.login_required
+@limiter.limit("20 per minute")
+def settings_test_github():
+    return _native_validation_flash("github")
+
+
+@bp.post("/settings/test-tailscale")
+@security.login_required
+@limiter.limit("20 per minute")
+def settings_test_tailscale():
+    return _native_validation_flash("tailscale")
+
+
+def _native_dashboard_action(action: str):
+    """START/STOP/RESTART jalur native tanpa JavaScript (PRG + flash)."""
+    try:
+        app_object = current_app._get_current_object()
+        if action == "stop":
+            result = rdp.stop_session(g.user)
+            flash(
+                result.get("message") or "Permintaan penghentian dikirim.",
+                "success" if result.get("confirmed") else "warning",
+            )
+        elif action == "restart":
+            session = rdp.restart_session(app_object, g.user)
+            flash(
+                "Workflow RDP dijalankan."
+                if session.get("run_id")
+                else "Provisioning dimulai. Repository, secrets, dan workflow sedang disiapkan.",
+                "success",
+            )
+        else:
+            session = rdp.start_session(app_object, g.user)
+            flash(
+                "Workflow RDP dijalankan."
+                if session.get("run_id")
+                else "Provisioning dimulai. Repository, secrets, dan workflow sedang disiapkan.",
+                "success",
+            )
+    except (rdp.ConfigError, rdp.ActiveSessionError, GitHubError) as exc:
+        flash(str(exc), "error")
+    except EncryptionError:
+        current_app.logger.exception("Aksi RDP gagal (enkripsi)")
+        flash("Kredensial tersimpan tidak dapat dibuka. Simpan ulang konfigurasi di Settings.", "error")
+    except Exception:
+        current_app.logger.exception("Aksi RDP native gagal")
+        flash("Terjadi kesalahan saat menjalankan aksi. Periksa log server.", "error")
+    return redirect(url_for("dashboard.dashboard"))
+
+
+@bp.post("/dashboard/start")
+@security.login_required
+@limiter.limit("6 per minute")
+def dashboard_start():
+    return _native_dashboard_action("start")
+
+
+@bp.post("/dashboard/stop")
+@security.login_required
+@limiter.limit("20 per minute")
+def dashboard_stop():
+    return _native_dashboard_action("stop")
+
+
+@bp.post("/dashboard/restart")
+@security.login_required
+@limiter.limit("6 per minute")
+def dashboard_restart():
+    return _native_dashboard_action("restart")
 
 
 @bp.get("/monitor")
@@ -257,18 +366,14 @@ def _payload() -> dict[str, Any]:
     return {key: value for key, value in request.form.items()}
 
 
-@bp.post("/api/validate/github")
-@security.login_required
-@limiter.limit("20 per minute")
-@api_errors
-def validate_github():
-    data = _payload()
-    token = (data.get("github_token") or "").strip()
+def _github_validation(user, token: str) -> dict[str, Any]:
+    """Payload validasi GitHub yang sama untuk API JSON dan form native."""
+    token = (token or "").strip()
     source = "input"
     if not token:
-        token, source = rdp.resolve_github_token(g.user["id"])
+        token, source = rdp.resolve_github_token(user["id"])
     info = GitHubClient(token, api_url=current_app.config["GITHUB_API_URL"]).check_token()
-    login_matches = str(info.get("login", "")).lower() == str(g.user["login"]).lower()
+    login_matches = str(info.get("login", "")).lower() == str(user["login"]).lower()
     scopes = [scope.strip() for scope in (info.get("scopes") or "").split(",") if scope.strip()]
     checks = [
         {
@@ -309,17 +414,40 @@ def validate_github():
             }
         )
     valid = all(item["ok"] for item in checks)
-    security.audit("github_token_validated", f"source={source} valid={valid}")
-    return jsonify(
-        {
-            "ok": True,
-            "valid": valid,
-            "source": source,
-            "login": info.get("login"),
-            "checks": checks,
-            "message": "Token GitHub valid." if valid else "Token GitHub belum memenuhi persyaratan.",
-        }
-    )
+    return {
+        "valid": valid,
+        "source": source,
+        "login": info.get("login"),
+        "checks": checks,
+        "message": "Token GitHub valid." if valid else "Token GitHub belum memenuhi persyaratan.",
+    }
+
+
+def _tailscale_validation(user, key: str) -> dict[str, Any]:
+    """Payload validasi Tailscale yang sama untuk API JSON dan form native."""
+    key = (key or "").strip()
+    source = "input"
+    if not key:
+        row = db.query_one(
+            "SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'",
+            (user["id"],),
+        )
+        if row is None:
+            raise rdp.ConfigError("Tailscale auth key belum diisi.")
+        key = decrypt_text(row["ciphertext"])
+        source = "stored"
+    result = validate_auth_key(key)
+    return {**result, "source": source}
+
+
+@bp.post("/api/validate/github")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def validate_github():
+    payload = _github_validation(g.user, (_payload().get("github_token") or ""))
+    security.audit("github_token_validated", f"source={payload['source']} valid={payload['valid']}")
+    return jsonify({"ok": True, **payload})
 
 
 @bp.post("/api/validate/tailscale")
@@ -327,21 +455,9 @@ def validate_github():
 @limiter.limit("20 per minute")
 @api_errors
 def validate_tailscale():
-    data = _payload()
-    key = (data.get("tailscale_auth_key") or "").strip()
-    source = "input"
-    if not key:
-        row = db.query_one(
-            "SELECT ciphertext FROM credentials WHERE user_id = ? AND kind = 'tailscale'",
-            (g.user["id"],),
-        )
-        if row is None:
-            raise rdp.ConfigError("Tailscale auth key belum diisi.")
-        key = decrypt_text(row["ciphertext"])
-        source = "stored"
-    result = validate_auth_key(key)
-    security.audit("tailscale_key_validated", f"source={source} valid={result['valid']}")
-    return jsonify({**result, "ok": True, "source": source})
+    payload = _tailscale_validation(g.user, (_payload().get("tailscale_auth_key") or ""))
+    security.audit("tailscale_key_validated", f"source={payload['source']} valid={payload['valid']}")
+    return jsonify({**payload, "ok": True})
 
 
 # ---------------------------------------------------------------------------

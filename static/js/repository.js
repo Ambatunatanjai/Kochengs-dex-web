@@ -159,6 +159,7 @@
   }
 
   document.querySelector("[data-refresh-runs]")?.addEventListener("click", async (event) => {
+    event.preventDefault();
     const button = event.currentTarget;
     if (button.disabled) return;
     button.disabled = true;

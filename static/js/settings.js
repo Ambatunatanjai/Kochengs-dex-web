@@ -90,7 +90,10 @@
   }
 
   form.querySelectorAll("[data-test]").forEach((button) => {
-    button.addEventListener("click", () => {
+    button.addEventListener("click", (event) => {
+      // Cegah submit form utama: pengujian berjalan via AJAX di bawah.
+      // Tanpa JS, formaction pada tombol mengarahkan submit ke endpoint uji.
+      event.preventDefault();
       if (button.dataset.test === "github") testGithub(button);
       if (button.dataset.test === "tailscale") testTailscale(button);
     });
@@ -154,6 +157,17 @@
   let saving = false;
   form.addEventListener("submit", async (event) => {
     event.preventDefault();
+    // Tombol uji koneksi juga type=submit (untuk fallback formaction native);
+    // bila submit event sampai ke sini, arahkan ke pengujian, bukan simpan.
+    const submitter = event.submitter;
+    if (submitter?.dataset?.test === "github") {
+      testGithub(submitter);
+      return;
+    }
+    if (submitter?.dataset?.test === "tailscale") {
+      testTailscale(submitter);
+      return;
+    }
     if (saving) return;
     saving = true;
     const submit = form.querySelector('button[type="submit"]');

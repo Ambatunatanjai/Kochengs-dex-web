@@ -992,6 +992,7 @@ dialog::backdrop { animation: fadeIn 0.2s ease both; }
   .toast-stack { bottom: calc(84px + env(safe-area-inset-bottom, 0px)); }
 }
 
+.action-form { display: inline-flex; }
 .logout-form { display: inline-flex; }
 .danger-link svg { vertical-align: -3px; margin-right: 8px; }
 

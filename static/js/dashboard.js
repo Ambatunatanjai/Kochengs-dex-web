@@ -549,9 +549,12 @@
   }
 
   function bind() {
-    el.startBtn?.addEventListener("click", (event) => runAction("start", event.currentTarget));
-    el.stopBtn?.addEventListener("click", (event) => runAction("stop", event.currentTarget));
-    el.restartBtn?.addEventListener("click", (event) => runAction("restart", event.currentTarget));
+    document.querySelectorAll("[data-action-form]").forEach((actionForm) => {
+      actionForm.addEventListener("submit", (event) => {
+        event.preventDefault();
+        runAction(actionForm.dataset.actionForm, actionForm.querySelector('button[type="submit"]'));
+      });
+    });
     el.logPause?.addEventListener("click", () => {
       state.logPaused = !state.logPaused;
       el.logPause.dataset.active = state.logPaused ? "true" : "false";

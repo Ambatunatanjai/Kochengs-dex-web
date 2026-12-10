@@ -67,7 +67,7 @@
     </label>
 
     <div class="form-row">
-      <button class="btn btn-ghost" type="button" data-test="github">Uji koneksi GitHub</button>
+      <button class="btn btn-ghost" type="submit" formmethod="post" formaction="{{ url_for('dashboard.settings_test_github') }}" data-test="github">Uji koneksi GitHub</button>
       <span class="test-result" data-result="github" aria-live="polite"></span>
     </div>
 
@@ -104,7 +104,7 @@
     </label>
 
     <div class="form-row">
-      <button class="btn btn-ghost" type="button" data-test="tailscale">Uji auth key</button>
+      <button class="btn btn-ghost" type="submit" formmethod="post" formaction="{{ url_for('dashboard.settings_test_tailscale') }}" data-test="tailscale">Uji auth key</button>
       <span class="test-result" data-result="tailscale" aria-live="polite"></span>
     </div>
     <p class="inline-hint">Validasi memeriksa format dan keterjangkauan server Tailscale. Keanggotaan tailnet diverifikasi saat runner bergabung.</p>
