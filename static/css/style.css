@@ -192,15 +192,20 @@ code {
 .nav-toggle {
   display: none;
   margin-left: auto;
-  width: 40px;
-  height: 40px;
+  width: 44px;
+  height: 44px;
+  flex-shrink: 0;
   border-radius: 10px;
   border: 1px solid var(--border);
-  background: transparent;
+  background: rgba(148, 163, 184, 0.06);
   cursor: pointer;
   padding: 10px;
 }
-.nav-toggle span { display: block; height: 1.7px; background: var(--text); margin: 4px 0; border-radius: 2px; }
+/* Batang hamburger harus bertumpuk vertikal. Tanpa flex-direction:column,
+   aturan .mobile-topbar .nav-toggle { display:flex } membuat tiga <span>
+   tampil berjajar horizontal sebagai coretan sempit yang hampir tak terlihat. */
+.nav-toggle span { display: block; width: 100%; height: 2px; background: var(--text); border-radius: 2px; }
+.mobile-topbar .nav-toggle { flex-direction: column; justify-content: center; gap: 5px; }
 
 /* --------------------------------------------------------------------------
    Page scaffold
@@ -1060,4 +1065,67 @@ dialog::backdrop { animation: fadeIn 0.2s ease both; }
   .brand-text small { display: none; }
   .auth-card { padding: 24px; }
   .toast-stack { right: 16px; bottom: 16px; }
+}
+
+/* --------------------------------------------------------------------------
+   Responsive hardening (audit semua viewport)
+   Ditambahkan di akhir agar menang atas aturan lama tanpa mengubah desain.
+   -------------------------------------------------------------------------- */
+/* overflow-x: clip mencegah scroll horizontal dari elemen yang melebar
+   sesaat tanpa mematahkan position:sticky seperti overflow:hidden. */
+html, body { overflow-x: clip; }
+img, svg, video { max-width: 100%; }
+
+/* Judul/nama panjang (repo, hostname, pesan) tidak boleh keluar kartu. */
+.card-head > div, .page-head > div { min-width: 0; }
+.card-head h2, .timeline-item p, .run-item strong, .control-meta strong { overflow-wrap: anywhere; }
+.timeline-item small { overflow-wrap: anywhere; }
+.log-footer { flex-wrap: wrap; }
+
+/* Sidebar terbuka di layar kecil: kunci scroll latar, overlay tetap
+   di atas konten tetapi di bawah sidebar (z-index sidebar 50 > backdrop 49). */
+body.nav-is-open { overflow: hidden; }
+
+@media (max-width: 1024px) {
+  .sidebar { width: min(300px, calc(100vw - 48px)); }
+}
+
+@media (max-width: 720px) {
+  /* Log monitor tidak boleh mendominasi viewport di layar pendek. */
+  .log-output-tall { height: auto; min-height: 260px; max-height: 58vh; }
+  .connection-hero strong { font-size: 1.05rem; }
+}
+
+@media (max-width: 560px) {
+  /* Topbar mobile: brand memendek dengan ellipsis, bukan mendorong
+     avatar/logout keluar layar atau bertumpuk dengan tombol nav. */
+  .mobile-topbar { padding: 10px 12px; gap: 10px; }
+  .mobile-brand { min-width: 0; }
+  .mobile-brand strong {
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 38vw;
+  }
+  .connection-hero { flex-wrap: wrap; }
+  .connection-hero strong { margin-left: 0; overflow-wrap: anywhere; }
+  .card-head { flex-wrap: wrap; }
+  .status-pill { white-space: normal; }
+  .page-actions .btn { flex: 1 1 auto; }
+  .public-header-inner { gap: 12px; }
+  .public-header .brand { min-width: 0; }
+  .public-header .brand-text strong { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+}
+
+@media (max-width: 400px) {
+  .control-meta { grid-template-columns: 1fr; }
+  .mobile-brand strong { max-width: 30vw; }
+}
+
+/* Target sentuh yang nyaman pada perangkat sentuh: tombol ikon (terutama
+   salin identitas 24px di kartu koneksi) diperbesar minimal 40px. */
+@media (pointer: coarse) {
+  .btn { min-height: 44px; }
+  .icon-btn { width: 40px; height: 40px; }
+  .connection-grid dd.with-action .icon-btn { width: 40px; height: 40px; }
+  .nav-item { min-height: 44px; }
+  .bottom-nav a { min-height: 48px; }
+  .field input, .field select, .field textarea { min-height: 44px; }
 }

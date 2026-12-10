@@ -94,30 +94,51 @@
   }
 
   async function copyText(text, label = "Disalin ke clipboard.") {
-    if (!text) {
+    const value = text == null ? "" : String(text);
+    if (!value || value === "—") {
       toast("Tidak ada data untuk disalin.", "error");
       return false;
     }
-    try {
-      if (navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text);
-      } else {
-        const area = document.createElement("textarea");
-        area.value = text;
-        area.setAttribute("readonly", "");
-        area.style.position = "fixed";
-        area.style.opacity = "0";
-        document.body.appendChild(area);
-        area.select();
-        document.execCommand("copy");
-        area.remove();
+    // 1) Clipboard API modern (konteks aman). Keberhasilan hanya diakui
+    //    bila promise benar-benar resolve.
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === "function") {
+      try {
+        await navigator.clipboard.writeText(value);
+        toast(label, "success", 2600);
+        return true;
+      } catch (error) {
+        // Lanjut ke fallback di bawah; jangan langsung menyatakan sukses.
       }
+    }
+    // 2) Fallback textarea + execCommand (HTTP/non-secure context & browser
+    //    lama). execCommand mengembalikan boolean: hanya true yang berarti
+    //    teks benar-benar masuk clipboard. Versi lama mengabaikan nilai ini
+    //    sehingga menampilkan toast sukses palsu.
+    const area = document.createElement("textarea");
+    area.value = value;
+    area.setAttribute("readonly", "");
+    area.setAttribute("aria-hidden", "true");
+    // font-size >=16px mencegah zoom otomatis iOS saat textarea difokuskan.
+    area.style.cssText =
+      "position:fixed;top:0;left:0;width:1px;height:1px;opacity:0;font-size:16px;border:0;padding:0;";
+    document.body.appendChild(area);
+    let copied = false;
+    try {
+      area.focus({ preventScroll: true });
+      area.select();
+      area.setSelectionRange(0, value.length);
+      copied = typeof document.execCommand === "function" && document.execCommand("copy");
+    } catch (error) {
+      copied = false;
+    } finally {
+      area.remove();
+    }
+    if (copied) {
       toast(label, "success", 2600);
       return true;
-    } catch (error) {
-      toast("Gagal menyalin. Salin secara manual.", "error");
-      return false;
     }
+    toast("Gagal menyalin. Salin secara manual dari teks yang ditampilkan.", "error");
+    return false;
   }
 
   function confirmAction({ title = "Konfirmasi", message = "Lanjutkan tindakan ini?", accept = "Ya, lanjutkan", danger = false } = {}) {
@@ -202,6 +223,24 @@
     node.hidden = !visible;
   }
 
+  const PAUSE_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><rect x="7" y="5" width="3.5" height="14" rx="1"/><rect x="13.5" y="5" width="3.5" height="14" rx="1"/></svg>';
+  const PLAY_ICON =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+
+  // Tombol pause pada log HANYA membekukan tampilan (render) log di sisi
+  // klien. Ia tidak pernah mengirim perintah ke workflow backend, jadi
+  // proses yang berjalan tidak ikut berhenti/terbatal.
+  function setLogPaused(button, paused) {
+    if (!button) return;
+    button.dataset.active = paused ? "true" : "false";
+    button.setAttribute("aria-pressed", String(paused));
+    const label = paused ? "Lanjutkan tampilan log" : "Jeda tampilan log";
+    button.title = label;
+    button.setAttribute("aria-label", label);
+    button.innerHTML = paused ? PLAY_ICON : PAUSE_ICON;
+  }
+
   function initShell() {
     const navToggle = document.querySelector("[data-nav-toggle]");
     const nav = document.querySelector("[data-nav]");
@@ -211,12 +250,16 @@
       if (!nav) return;
       nav.classList.remove("is-open");
       navToggle?.setAttribute("aria-expanded", "false");
+      navToggle?.setAttribute("aria-label", "Buka navigasi");
+      document.body.classList.remove("nav-is-open");
       if (backdrop) backdrop.hidden = true;
     };
     if (navToggle && nav) {
       navToggle.addEventListener("click", () => {
         const open = nav.classList.toggle("is-open");
         navToggle.setAttribute("aria-expanded", String(open));
+        navToggle.setAttribute("aria-label", open ? "Tutup navigasi" : "Buka navigasi");
+        document.body.classList.toggle("nav-is-open", open);
         if (backdrop) backdrop.hidden = !open;
       });
       nav.querySelectorAll("a").forEach((link) => link.addEventListener("click", closeNav));
@@ -276,6 +319,7 @@
     csrfToken,
     toast,
     copyText,
+    setLogPaused,
     confirmAction,
     formatDateTime,
     formatDuration,

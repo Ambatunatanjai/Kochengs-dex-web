@@ -129,7 +129,7 @@ def repository_page():
     initial_activity = [
         dict(row)
         for row in db.query_all(
-            "SELECT level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 15",
+            "SELECT id, level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 15",
             (g.user["id"],),
         )
     ]
@@ -328,7 +328,16 @@ def api_status():
 @limiter.limit("180 per minute")
 @api_errors
 def api_logs():
-    return jsonify(rdp.get_logs(g.user))
+    # Tanpa parameter: perilaku lama (ekor log terbaru, polling frontend).
+    # ?offset=N&limit=M: irisan log absolut untuk melihat bagian awal.
+    offset = None
+    if "offset" in request.args:
+        try:
+            offset = max(0, int(request.args.get("offset", 0)))
+        except (TypeError, ValueError):
+            offset = 0
+    limit = _int_arg("limit", 500, 1, 2000) if "limit" in request.args else None
+    return jsonify(rdp.get_logs(g.user, offset=offset, limit=limit))
 
 
 @bp.get("/api/connection")
@@ -379,7 +388,7 @@ def api_sessions():
 @api_errors
 def api_activity():
     rows = db.query_all(
-        "SELECT level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT ?",
+        "SELECT id, level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT ?",
         (g.user["id"], _int_arg("limit", 30, 1, 200)),
     )
     return jsonify({"ok": True, "activity": [dict(row) for row in rows]})

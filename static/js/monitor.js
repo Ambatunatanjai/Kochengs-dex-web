@@ -3,7 +3,7 @@
   "use strict";
 
   if (!window.KDS) return;
-  const { api, toast, formatDateTime, formatDuration, statusTone } = window.KDS;
+  const { api, toast, setLogPaused, formatDateTime, formatDuration, statusTone } = window.KDS;
   const root = document.querySelector("[data-monitor]");
   if (!root) return;
 
@@ -27,6 +27,9 @@
 
   let paused = false;
   let lastSession = null;
+  let pendingLogs = null;
+  let logsSignature = "";
+  let ticking = false;
 
   function setText(node, value) {
     if (node) node.textContent = value == null || value === "" ? "—" : value;
@@ -77,8 +80,24 @@
     return "";
   }
 
+  function logSignature(data) {
+    const lines = data.lines || [];
+    return [data.available ? "1" : "0", data.run_id || "", data.line_count ?? lines.length, lines.length, lines[0] || "", lines[lines.length - 1] || "", data.message || ""].join("|");
+  }
+
   function renderLogs(data) {
     if (!els.output) return;
+    // Pause = bekukan tampilan. Payload terbaru disimpan sebagai
+    // pending dan digambar utuh saat pengguna melanjutkan, sehingga
+    // tidak ada baris yang hilang/terduplikasi oleh render parsial.
+    if (paused) {
+      pendingLogs = data;
+      return;
+    }
+    const signature = logSignature(data);
+    if (signature === logsSignature && els.output.children.length) return;
+    logsSignature = signature;
+    pendingLogs = null;
     els.output.innerHTML = "";
     if (!data.available) {
       const placeholder = document.createElement("span");
@@ -105,17 +124,24 @@
   }
 
   async function tick() {
+    // Guard overlap: respons GitHub bisa lebih lambat dari interval
+    // polling; tanpa guard ini request menumpuk dan urutan render bisa
+    // tertukar (payload lama menggambar setelah payload baru).
+    if (ticking) return;
+    ticking = true;
     try {
       const data = await api("/api/status");
       renderStatus(data);
     } catch (error) {
-      /* diam, coba lagi */
+      /* diam, coba lagi pada tick berikutnya */
     }
     try {
       const logs = await api("/api/logs");
       renderLogs(logs);
     } catch (error) {
-      /* diam */
+      /* diam: tampilan log terakhir dipertahankan, tidak dikosongkan */
+    } finally {
+      ticking = false;
     }
   }
 
@@ -125,10 +151,26 @@
   });
 
   els.pause?.addEventListener("click", () => {
+    // Pause hanya membekukan tampilan log di browser ini. Workflow di
+    // GitHub tidak pernah diberi perintah berhenti dari tombol ini.
     paused = !paused;
-    els.pause.dataset.active = paused ? "true" : "false";
-    toast(paused ? "Auto-scroll dijeda." : "Auto-scroll aktif.", "info", 1800);
-    if (!paused && els.output) els.output.scrollTop = els.output.scrollHeight;
+    setLogPaused(els.pause, paused);
+    toast(
+      paused ? "Tampilan log dijeda. Workflow tetap berjalan." : "Tampilan log dilanjutkan.",
+      "info",
+      1800
+    );
+    if (!paused) {
+      if (pendingLogs) {
+        const latest = pendingLogs;
+        pendingLogs = null;
+        logsSignature = "";
+        renderLogs(latest);
+      } else {
+        tick();
+      }
+      if (els.output) els.output.scrollTop = els.output.scrollHeight;
+    }
     if (els.live) els.live.dataset.tone = lastSession?.active && !paused ? "active" : "idle";
   });
 

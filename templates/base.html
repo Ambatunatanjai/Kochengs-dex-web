@@ -8,6 +8,13 @@
   <title>{% block title %}{{ app_name }}{% endblock %} · {{ app_tagline }}</title>
   <link rel="icon" href="{{ url_for('static', filename='images/logo.svg') }}" type="image/svg+xml">
   <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css', v=asset_version) }}">
+  {# app.js WAJIB menjadi skrip defer pertama di dokumen: skrip halaman
+     (dashboard/monitor/repository/settings) dimuat di dalam block content
+     dan bergantung pada window.KDS. Skrip defer dieksekusi sesuai urutan
+     kemunculannya di dokumen, jadi app.js di akhir <body> membuat semua
+     skrip halaman berjalan sebelum KDS terdefinisi lalu langsung berhenti
+     (polling, tombol salin, dan sinkronisasi mati total). #}
+  <script src="{{ url_for('static', filename='js/app.js', v=asset_version) }}" defer></script>
   {% block head %}{% endblock %}
 </head>
 <body class="{% block body_class %}{% endblock %}">
@@ -208,7 +215,6 @@
     </form>
   </dialog>
 
-  <script src="{{ url_for('static', filename='js/app.js', v=asset_version) }}" defer></script>
   {% block scripts %}{% endblock %}
 </body>
 </html>

@@ -105,6 +105,15 @@
   function renderActivity(items) {
     const list = document.querySelector("[data-activity-list]");
     if (!list) return;
+    // Snapshot server adalah sumber kebenaran; buang id duplikat agar
+    // item yang sama tidak pernah tampil dua kali setelah polling.
+    const seen = new Set();
+    items = (items || []).filter((item) => {
+      if (item.id == null) return true;
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
     list.innerHTML = "";
     if (!items.length) {
       const empty = document.createElement("li");
@@ -147,23 +156,33 @@
     }
   }
 
+  let activityInFlight = false;
+
   async function loadActivity() {
+    if (activityInFlight) return;
+    activityInFlight = true;
     try {
       const data = await api("/api/activity?limit=50");
       renderActivity(data.activity || []);
       const status = document.querySelector("[data-activity-status]");
       if (status) status.textContent = `${(data.activity || []).length} aktivitas terakhir`;
     } catch (error) {
+      // Kegagalan polling sesaat tidak boleh menghapus daftar yang sudah
+      // tampil: pesan error hanya ditulis bila daftar masih kosong.
       const list = document.querySelector("[data-activity-list]");
-      if (list) {
+      const status = document.querySelector("[data-activity-status]");
+      if (list && !list.querySelector(".timeline-item")) {
         list.innerHTML = "";
         const item = document.createElement("li");
         item.className = "timeline-empty";
         item.textContent = `Gagal memuat aktivitas: ${error.message}`;
         list.appendChild(item);
+        if (status) status.textContent = "Gagal memuat aktivitas";
+      } else if (status) {
+        status.textContent = "Pembaruan aktivitas tertunda…";
       }
-      const status = document.querySelector("[data-activity-status]");
-      if (status) status.textContent = "Gagal memuat aktivitas";
+    } finally {
+      activityInFlight = false;
     }
   }
 
@@ -180,25 +199,43 @@
     }
   });
 
+  let syncing = false;
+
   document.querySelector("[data-sync-repo]")?.addEventListener("click", async (event) => {
     const button = event.currentTarget;
-    const confirmed = await confirmAction({
-      title: "Sinkronkan file proyek?",
-      message: "Panel akan mengunggah ulang workflow, script, wallpaper, dan file pendukung ke repository Anda. connection.json dan sesi aktif tidak diubah.",
-      accept: "Ya, sinkronkan",
-    });
-    if (!confirmed) return;
+    // Kunci tombol sejak klik pertama (termasuk selama dialog konfirmasi)
+    // agar tidak ada dua sinkronisasi berjalan bersamaan.
+    if (syncing || button.disabled) return;
+    syncing = true;
     const originalHTML = button.innerHTML;
     button.disabled = true;
-    button.textContent = "Menyinkronkan…";
+    button.setAttribute("aria-busy", "true");
     try {
-      const result = await api("/api/repository/sync", { method: "POST" });
+      const confirmed = await confirmAction({
+        title: "Sinkronkan file proyek?",
+        message: "Panel akan mengunggah ulang workflow, script, wallpaper, dan file pendukung ke repository Anda. connection.json dan sesi aktif tidak diubah.",
+        accept: "Ya, sinkronkan",
+      });
+      if (!confirmed) return;
+      button.textContent = "Menyinkronkan…";
+      // Sinkronisasi mengunggah banyak file ke GitHub dan bisa jauh lebih
+      // lambat dari timeout API default 30 detik.
+      const result = await api("/api/repository/sync", { method: "POST", timeoutMs: 120000 });
+      // Toast sukses hanya dari respons aktual backend (result.ok/message
+      // diteruskan server setelah upload selesai), bukan asumsi klien.
+      if (result && result.ok === false) {
+        toast(result.message || "Sinkronisasi gagal.", "error");
+        return;
+      }
       toast(result.message || "Repository disinkronkan.", "success");
       await loadRepository(true);
+      await loadActivity();
     } catch (error) {
       toast(error.message, "error");
     } finally {
+      syncing = false;
       button.disabled = false;
+      button.removeAttribute("aria-busy");
       button.innerHTML = originalHTML;
     }
   });
@@ -212,5 +249,8 @@
     document.addEventListener("visibilitychange", () => {
       if (!document.hidden) loadActivity();
     });
+    // Halaman yang dipulihkan dari cache browser (Back/Forward) tidak
+    // menjalankan ulang skrip; segarkan activity saat pageshow.
+    window.addEventListener("pageshow", () => loadActivity());
   }
 })();

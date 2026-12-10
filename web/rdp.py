@@ -1310,7 +1310,7 @@ def status_payload(user) -> dict[str, Any]:
     activity = [
         dict(row)
         for row in db.query_all(
-            "SELECT level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 12",
+            "SELECT id, level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 12",
             (user_id,),
         )
     ]
@@ -1612,7 +1612,20 @@ def _phase_rank(phase: str) -> int:
         return -1
 
 
-def get_logs(user) -> dict[str, Any]:
+def _paginate_lines(lines: list[str], offset: int | None, limit: int | None) -> tuple[list[str], int]:
+    """Irisan log berdasarkan offset absolut (0-based) bila diminta klien.
+
+    Tanpa offset/limit perilaku lama dipertahankan persis: ekor log
+    sebanyak MAX_LOG_LINES. Mengembalikan (baris terpilih, start_index).
+    """
+    if offset is None:
+        return lines, 0
+    start = min(max(0, offset), len(lines))
+    end = len(lines) if limit is None else min(len(lines), start + max(0, limit))
+    return lines[start:end], start
+
+
+def get_logs(user, offset: int | None = None, limit: int | None = None) -> dict[str, Any]:
     user_id = int(user["id"])
     row = latest_session_row(user_id)
     if row is None:
@@ -1634,9 +1647,19 @@ def get_logs(user) -> dict[str, Any]:
     cache_key = f"{full_name}:{run_id}"
     now = time.time()
 
+    # Cache hanya berlaku untuk run yang sudah selesai. Selama run masih
+    # berjalan, payload lama (termasuk snapshot live-steps) tidak boleh
+    # disajikan ulang dari cache: polling 5 detik dari browser harus
+    # selalu mendapat progres terbaru, bukan salinan sampai 10 detik lalu.
+    run_active = (row["status"] or "") != "completed"
     with _log_cache_lock:
         cached = _log_cache.get(cache_key)
-        if cached and now - cached[0] < int(current_app.config["LOG_CACHE_SECONDS"]):
+        if (
+            cached
+            and not run_active
+            and offset is None
+            and now - cached[0] < int(current_app.config["LOG_CACHE_SECONDS"])
+        ):
             return cached[1]
 
     try:
@@ -1666,11 +1689,15 @@ def get_logs(user) -> dict[str, Any]:
                     for step in job.get("steps") or []:
                         conclusion = f" ({step.get('conclusion')})" if step.get("conclusion") else ""
                         lines.append(f"    - {step.get('name') or '-'} [{step.get('status') or '-'}{conclusion}]")
+                total_lines = len(lines)
+                selected, start_index = _paginate_lines(lines, offset, limit)
                 payload = {
                     "ok": True,
                     "available": True,
-                    "lines": lines,
-                    "line_count": len(lines),
+                    "lines": selected,
+                    "line_count": total_lines,
+                    "total_lines": total_lines,
+                    "start_index": start_index,
                     "truncated": False,
                     "phase": row["phase"],
                     "run_id": run_id,
@@ -1734,21 +1761,41 @@ def get_logs(user) -> dict[str, Any]:
             )
 
     max_lines = int(current_app.config["MAX_LOG_LINES"])
-    tail = lines[-max_lines:] if len(lines) > max_lines else lines
-    payload = {
+    if offset is None:
+        tail = lines[-max_lines:] if len(lines) > max_lines else lines
+        payload = {
+            "ok": True,
+            "available": True,
+            "lines": tail,
+            "line_count": len(lines),
+            "total_lines": len(lines),
+            "start_index": len(lines) - len(tail),
+            "truncated": len(lines) > len(tail),
+            "phase": detected_phase or row["phase"],
+            "run_id": run_id,
+        }
+        with _log_cache_lock:
+            if len(_log_cache) > 50:
+                _log_cache.clear()
+            _log_cache[cache_key] = (now, payload)
+        return payload
+
+    # Jalur pagination (?offset=&limit=): irisan disengaja dari klien untuk
+    # melihat log awal yang tidak termasuk ekor default. Payload irisan
+    # tidak ditulis ke cache kanonis agar request default berikutnya
+    # tetap menerima ekor log seperti semula.
+    selected, start_index = _paginate_lines(lines, offset, limit)
+    return {
         "ok": True,
         "available": True,
-        "lines": tail,
+        "lines": selected,
         "line_count": len(lines),
-        "truncated": len(lines) > len(tail),
+        "total_lines": len(lines),
+        "start_index": start_index,
+        "truncated": False,
         "phase": detected_phase or row["phase"],
         "run_id": run_id,
     }
-    with _log_cache_lock:
-        if len(_log_cache) > 50:
-            _log_cache.clear()
-        _log_cache[cache_key] = (now, payload)
-    return payload
 
 
 # ---------------------------------------------------------------------------

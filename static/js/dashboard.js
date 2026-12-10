@@ -3,7 +3,7 @@
   "use strict";
 
   if (!window.KDS) return;
-  const { api, toast, confirmAction, formatDateTime, formatDuration, statusTone, setText, show, parseDate } = window.KDS;
+  const { api, toast, confirmAction, copyText, setLogPaused, formatDateTime, formatDuration, statusTone, setText, show, parseDate } = window.KDS;
 
   const root = document.querySelector("[data-dashboard]");
   if (!root) return;
@@ -14,6 +14,7 @@
     password: null,
     revealed: false,
     logs: null,
+    logsSignature: "",
     logPaused: false,
     statusTimer: null,
     logTimer: null,
@@ -218,6 +219,16 @@
 
   function renderActivity(items) {
     if (!el.activity) return;
+    // Dedupe berdasarkan id baris activity_logs bila tersedia: snapshot
+    // dari server adalah sumber kebenaran, duplikat id dibuang agar item
+    // yang sama tidak pernah tampil dua kali.
+    const seen = new Set();
+    items = (items || []).filter((item) => {
+      if (item.id == null) return true;
+      if (seen.has(item.id)) return false;
+      seen.add(item.id);
+      return true;
+    });
     el.activity.innerHTML = "";
     if (!items.length) {
       const empty = document.createElement("li");
@@ -422,15 +433,33 @@
     return state.password;
   }
 
+  // Teks yang sedang ditampilkan di kartu identitas adalah nilai yang
+  // harus disalin pengguna. Rendering server / polling terakhir bisa
+  // lebih baru daripada state sesaat, jadi baca DOM dulu sebagai
+  // fallback bila state belum terisi.
+  function displayedValue(field) {
+    const selectors = {
+      ip: "[data-conn-ip]",
+      username: "[data-conn-username]",
+      hostname: "[data-conn-hostname]",
+      port: "[data-conn-port]",
+    };
+    const node = selectors[field] ? document.querySelector(selectors[field]) : null;
+    const text = node?.textContent?.trim() || "";
+    return text && text !== "—" ? text : "";
+  }
+
   async function copyField(field) {
     try {
       if (field === "password") {
-        const password = await ensurePassword();
-        await window.KDS.copyText(password, "Password disalin.");
+        const displayed = el.connPassword?.textContent?.trim() || "";
+        const password =
+          state.password || (displayed && !displayed.includes("••") ? displayed : null) || (await ensurePassword());
+        await copyText(password, "Password disalin.");
         return;
       }
-      const value = state.connection?.[field];
-      await window.KDS.copyText(String(value || ""), "Disalin ke clipboard.");
+      const value = state.connection?.[field] || displayedValue(field);
+      await copyText(value ? String(value) : "", "Disalin ke clipboard.");
     } catch (error) {
       toast(error.message, "error");
     }
@@ -547,7 +576,7 @@
     try {
       const data = await api("/api/logs");
       state.logs = data;
-      renderLogs(data);
+      renderLogs(data, force);
     } catch (error) {
       if (force) toast(error.message, "error");
       if (el.logOutput && !state.logs?.available) {
@@ -560,8 +589,20 @@
     }
   }
 
-  function renderLogs(data) {
+  function logSignature(data) {
+    const lines = data.lines || [];
+    return [data.available ? "1" : "0", data.run_id || "", data.line_count ?? lines.length, lines.length, lines[0] || "", lines[lines.length - 1] || "", data.message || ""].join("|");
+  }
+
+  function renderLogs(data, forceRender = false) {
     if (!el.logOutput) return;
+    // Saat pause aktif tampilan dibekukan: payload terbaru tidak
+    // digambar sampai pengguna menekan lanjut (loadLogs juga berhenti
+    // mengambil data baru selama pause kecuali dipaksa refresh).
+    if (state.logPaused && !forceRender) return;
+    const signature = logSignature(data);
+    if (signature === state.logsSignature && el.logOutput.children.length) return;
+    state.logsSignature = signature;
     el.logOutput.innerHTML = "";
     if (!data.available) {
       const placeholder = document.createElement("span");
@@ -598,11 +639,19 @@
       });
     });
     el.logPause?.addEventListener("click", () => {
+      // Pause hanya membekukan tampilan log di browser ini. Workflow di
+      // GitHub tidak pernah diberi perintah berhenti dari tombol ini.
       state.logPaused = !state.logPaused;
-      el.logPause.dataset.active = state.logPaused ? "true" : "false";
-      toast(state.logPaused ? "Auto-scroll log dijeda." : "Auto-scroll log aktif.", "info", 2200);
+      setLogPaused(el.logPause, state.logPaused);
+      toast(
+        state.logPaused
+          ? "Tampilan log dijeda. Workflow tetap berjalan."
+          : "Tampilan log dilanjutkan; log terbaru dimuat.",
+        "info",
+        2200
+      );
       if (!state.logPaused) {
-        el.logOutput.scrollTop = el.logOutput.scrollHeight;
+        state.logsSignature = "";
         loadLogs(false);
       }
       if (el.liveFlag) el.liveFlag.dataset.tone = isActive() && !state.logPaused ? "active" : "idle";
