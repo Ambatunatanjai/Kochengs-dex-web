@@ -241,6 +241,29 @@
     button.innerHTML = paused ? PLAY_ICON : PAUSE_ICON;
   }
 
+  // Avatar yang gagal dimuat (URL kosong/rusak/diblokir jaringan) tidak
+  // boleh tampil sebagai broken-image: ganti dengan fallback inisial
+  // bertema yang sama, tanpa memengaruhi elemen lain.
+  function replaceBrokenAvatar(img) {
+    if (img.dataset.fallbackApplied) return;
+    img.dataset.fallbackApplied = "1";
+    const span = document.createElement("span");
+    span.className = "avatar avatar-fallback";
+    span.setAttribute("aria-hidden", "true");
+    span.textContent = (img.dataset.initial || "?").slice(0, 1).toUpperCase();
+    img.replaceWith(span);
+  }
+
+  function initAvatarFallbacks() {
+    document.querySelectorAll("img.avatar").forEach((img) => {
+      if (img.complete && img.naturalWidth === 0 && img.getAttribute("src")) {
+        replaceBrokenAvatar(img);
+      } else {
+        img.addEventListener("error", () => replaceBrokenAvatar(img), { once: true });
+      }
+    });
+  }
+
   function initShell() {
     const navToggle = document.querySelector("[data-nav-toggle]");
     const nav = document.querySelector("[data-nav]");
@@ -348,7 +371,11 @@
     initShell();
     initPasswordToggles();
     initOAuthButtons();
+    initAvatarFallbacks();
   });
+  // Gambar yang sudah gagal sebelum DOMContentLoaded (cache error)
+  // tetap ditangani saat dokumen selesai dimuat.
+  window.addEventListener("load", initAvatarFallbacks);
 
   window.KDS = {
     api,

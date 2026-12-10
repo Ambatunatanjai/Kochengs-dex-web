@@ -188,7 +188,7 @@ def _security_headers(response):
     response.headers.setdefault(
         "Content-Security-Policy",
         "default-src 'self'; "
-        "img-src 'self' data: https://avatars.githubusercontent.com; "
+        "img-src 'self' data: https://avatars.githubusercontent.com https://lh3.googleusercontent.com; "
         "style-src 'self'; script-src 'self'; connect-src 'self'; "
         "font-src 'self'; object-src 'none'; frame-src 'none'; "
         "frame-ancestors 'none'; base-uri 'self'; form-action 'self'",

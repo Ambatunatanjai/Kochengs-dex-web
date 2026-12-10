@@ -328,7 +328,7 @@ code {
 .btn-primary:hover { color: #ffffff; background: linear-gradient(135deg, #818cf8, #0ea5e9); }
 .btn-ghost { color: var(--text); border-color: var(--border); background: rgba(148, 163, 184, 0.07); }
 .btn-ghost:hover { color: var(--text); border-color: var(--border-strong); background: rgba(148, 163, 184, 0.12); }
-.btn-link { color: var(--accent); background: transparent; padding-inline: 4px; }
+.btn-link { color: var(--accent); background: transparent; padding-inline: 8px; }
 .btn-link:hover { color: #c7d2fe; }
 .btn-danger { color: #fecdd3; border-color: rgba(251, 113, 133, 0.35); background: var(--danger-soft); }
 .btn-danger:hover { color: #fff1f2; background: rgba(251, 113, 133, 0.2); }
@@ -392,7 +392,7 @@ code {
 .connection-grid .span-2 { grid-column: span 2; }
 .connection-grid dt, .mini-grid dt { color: var(--muted-2); font-size: 0.68rem; text-transform: uppercase; letter-spacing: 0.09em; }
 .connection-grid dd, .mini-grid dd { margin: 0; font-size: 0.84rem; font-weight: 500; overflow-wrap: anywhere; }
-.connection-grid dd.with-action { display: flex; align-items: center; gap: 4px; }
+.connection-grid dd.with-action { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
 .connection-grid dd.with-action .icon-btn { width: 24px; height: 24px; }
 .connection-actions { display: flex; gap: 8px; flex-wrap: wrap; }
 
@@ -1233,12 +1233,12 @@ body.nav-is-open { overflow: hidden; }
 
 /* Tombol Google + pemisah auth */
 .btn-google {
-  color: #1f2937;
-  background: #ffffff;
-  border-color: rgba(148, 163, 184, 0.45);
-  box-shadow: 0 8px 20px -12px rgba(15, 23, 42, 0.55);
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03)), var(--panel-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-soft);
 }
-.btn-google:hover { color: #111827; background: #f8fafc; border-color: rgba(148, 163, 184, 0.7); }
+.btn-google:hover { color: #ffffff; border-color: rgba(129, 140, 248, 0.55); }
 .auth-divider { display: flex; align-items: center; gap: 14px; margin: 18px 0; color: var(--muted-2); font-size: 0.8rem; }
 .auth-divider::before, .auth-divider::after { content: ""; flex: 1; border-top: 1px solid var(--border); }
 
@@ -1332,3 +1332,37 @@ body.nav-is-open { overflow: hidden; }
   .public-header .btn { padding: 8px 10px; }
   .public-header-actions { gap: 8px; }
 }
+
+/* ==========================================================================
+   Polish: tema tombol Google, spacing grup tombol, jarak card langsung
+   ========================================================================== */
+
+/* Google: menyatu dengan tema gelap Kochengsdex (logo G tetap berwarna
+   dan mudah dikenali di atas latar gelap). */
+.btn-google {
+  color: var(--text);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.09), rgba(255, 255, 255, 0.03)), var(--panel-solid);
+  border: 1px solid var(--border-strong);
+  box-shadow: var(--shadow-soft);
+}
+.btn-google:hover {
+  color: #ffffff;
+  border-color: rgba(129, 140, 248, 0.55);
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.14), rgba(255, 255, 255, 0.05)), var(--panel-solid);
+  box-shadow: 0 12px 28px -14px rgba(15, 23, 42, 0.8);
+}
+
+/* Gap grup tombol yang terstandar di seluruh halaman (bukan margin acak). */
+.page-actions, .control-actions, .confirm-actions { gap: 12px; }
+.card-links, .connection-actions, .log-tools { gap: 10px; }
+.admin-pager { gap: 10px; }
+.public-header-actions { gap: 12px; }
+.hero-ctas { gap: 14px; row-gap: 12px; }
+.hero-ctas .btn, .landing-cta-actions .btn { min-height: 48px; }
+
+/* Card yang merupakan anak langsung main.page (halaman repository,
+   settings, log dashboard, dst.) harus berjarak dari card berikutnya
+   dan dari section sesudahnya. Card di dalam grid tidak terpengaruh. */
+main.page > .card { margin-bottom: 20px; }
+main.page > .card:last-child { margin-bottom: 0; }
+main.page > .dashboard-grid { margin-bottom: 20px; }

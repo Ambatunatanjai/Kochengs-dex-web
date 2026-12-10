@@ -181,7 +181,8 @@ def _upsert_google_user(claims: dict[str, Any]) -> int:
     sub = str(claims["sub"])
     email = str(claims.get("email", "")).strip().lower()
     name = str(claims.get("name", "") or email.split("@")[0])
-    avatar = str(claims.get("picture", "") or "")
+    picture = str(claims.get("picture", "") or "")
+    avatar = picture if picture.startswith("https://") else ""
 
     existing = db.query_one("SELECT * FROM users WHERE google_sub = ?", (sub,))
     if existing is None and email:

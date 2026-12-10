@@ -81,7 +81,7 @@
         <div class="user-menu">
           <button class="user-button" type="button" data-user-toggle aria-haspopup="menu" aria-expanded="false">
             {% if current_user['avatar_url'] %}
-            <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="34" height="34" referrerpolicy="no-referrer">
+            <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="34" height="34" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-initial="{{ current_user['login']|initial }}">
             {% else %}
             <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
             {% endif %}
@@ -119,7 +119,7 @@
         </a>
         <a class="mobile-profile-link" href="{{ url_for('dashboard.settings') }}#account" aria-label="Profile">
           {% if current_user['avatar_url'] %}
-          <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="32" height="32" referrerpolicy="no-referrer">
+          <img class="avatar" src="{{ current_user['avatar_url'] }}" alt="" width="32" height="32" loading="lazy" decoding="async" referrerpolicy="no-referrer" data-initial="{{ current_user['login']|initial }}">
           {% else %}
           <span class="avatar avatar-fallback">{{ current_user['login']|initial }}</span>
           {% endif %}

@@ -145,7 +145,15 @@ def fetch_github_user(token: str) -> dict[str, Any]:
     return profile
 
 
+def _safe_avatar_url(value: Any) -> str | None:
+    """Hanya URL gambar HTTPS yang disimpan sebagai avatar."""
+    if isinstance(value, str) and value.startswith("https://"):
+        return value
+    return None
+
+
 def _upsert_user(profile: dict[str, Any]) -> int:
+    profile["avatar_url"] = _safe_avatar_url(profile.get("avatar_url"))
     now = db.iso()
     existing = db.query_one("SELECT * FROM users WHERE github_id = ?", (profile["id"],))
     if existing:
@@ -285,11 +293,24 @@ def _link_github_to_current_user(token: str, profile: dict[str, Any]) -> str | N
         db.execute(
             "UPDATE users SET github_login = ?, "
             "github_id = CASE WHEN github_id < 0 THEN ? ELSE github_id END, "
-            "email = COALESCE(NULLIF(email, ''), ?) WHERE id = ?",
-            (profile.get("login"), github_id, profile.get("_email"), user_id),
+            "email = COALESCE(NULLIF(email, ''), ?), "
+            "avatar_url = CASE WHEN avatar_url IS NULL OR avatar_url = '' THEN ? ELSE avatar_url END "
+            "WHERE id = ?",
+            (
+                profile.get("login"),
+                github_id,
+                profile.get("_email"),
+                _safe_avatar_url(profile.get("avatar_url")),
+                user_id,
+            ),
         )
     else:
-        db.execute("UPDATE users SET github_login = ? WHERE id = ?", (profile.get("login"), user_id))
+        db.execute(
+            "UPDATE users SET github_login = ?, "
+            "avatar_url = CASE WHEN avatar_url IS NULL OR avatar_url = '' THEN ? ELSE avatar_url END "
+            "WHERE id = ?",
+            (profile.get("login"), _safe_avatar_url(profile.get("avatar_url")), user_id),
+        )
     db.add_activity(user_id, f"GitHub terhubung melalui OAuth (@{profile.get('login')}).", "success", "auth")
     security.audit("github_linked_oauth", f"github:{profile.get('login')}", user_id=user_id)
     return None
@@ -441,11 +462,18 @@ def connect_github_pat():
     if github_id:
         db.execute(
             "UPDATE users SET github_login = ?, "
-            "github_id = CASE WHEN github_id < 0 THEN ? ELSE github_id END WHERE id = ?",
-            (info.get("login"), github_id, user_id),
+            "github_id = CASE WHEN github_id < 0 THEN ? ELSE github_id END, "
+            "avatar_url = CASE WHEN avatar_url IS NULL OR avatar_url = '' THEN ? ELSE avatar_url END "
+            "WHERE id = ?",
+            (info.get("login"), github_id, _safe_avatar_url(info.get("avatar_url")), user_id),
         )
     elif info.get("login"):
-        db.execute("UPDATE users SET github_login = ? WHERE id = ?", (info.get("login"), user_id))
+        db.execute(
+            "UPDATE users SET github_login = ?, "
+            "avatar_url = CASE WHEN avatar_url IS NULL OR avatar_url = '' THEN ? ELSE avatar_url END "
+            "WHERE id = ?",
+            (info.get("login"), _safe_avatar_url(info.get("avatar_url")), user_id),
+        )
     db.add_activity(user_id, f"GitHub terhubung melalui Personal Access Token (@{info.get('login')}).", "success", "auth")
     security.audit("github_linked_pat", f"github:{info.get('login')}", user_id=user_id)
     flash("GitHub berhasil terhubung melalui Personal Access Token.", "success")
