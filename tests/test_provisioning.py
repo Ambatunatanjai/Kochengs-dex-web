@@ -409,3 +409,45 @@ def test_repository_page_renders_initial_activity_server_side(app, client, fake_
     body = client.get("/repository").get_data(as_text=True)
     assert "Konfigurasi RDP berhasil disimpan." in body
     assert "Memuat aktivitas" not in body
+
+
+def test_upload_verification_retries_until_files_visible(app, client, fake_github, monkeypatch):
+    """GitHub API yang belum konsisten sesaat setelah upload tidak boleh
+    menggagalkan START: verifikasi diulang otomatis sampai file terlihat."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+
+    state = {"uploaded": False, "setup_calls": 0}
+    original_upload = fake_github.upload_files
+    original_get = fake_github.get_file_text
+
+    def upload_spy(full_name, files, message):
+        state["uploaded"] = True
+        return original_upload(full_name, files, message)
+
+    def flaky_get(full_name, path, ref=None):
+        if state["uploaded"] and path == "scripts/setup.ps1":
+            state["setup_calls"] += 1
+            if state["setup_calls"] <= 2:
+                return None
+        return original_get(full_name, path, ref)
+
+    monkeypatch.setattr(fake_github, "upload_files", upload_spy)
+    monkeypatch.setattr(fake_github, "get_file_text", flaky_get)
+
+    start(client, csrf)
+
+    assert len(fake_github.dispatched) == 1
+    assert state["setup_calls"] >= 3
+
+
+def test_logs_desktop_live_marker_maps_to_ready_phase(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf)
+    start(client, csrf)
+    fake_github.mark_ready(FULL_NAME)
+    fake_github.log_text = "==> Desktop is live\nCONNECTION READY\n"
+
+    payload = client.get("/api/logs").get_json()
+    assert payload["available"] is True
+    assert payload["phase"] == "ready"

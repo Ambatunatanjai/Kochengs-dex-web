@@ -639,13 +639,25 @@ def ensure_repository(
         uploaded = True
         # Verifikasi isi benar-benar ada di repository sebelum workflow
         # dijalankan — repository kosong tidak boleh lolos sebagai sukses.
-        verified_workflow = client.get_workflow(full_name, current_app.config["RDP_WORKFLOW_FILE"])
-        verified_setup = client.get_file_text(full_name, "scripts/setup.ps1")
-        if verified_workflow is None or verified_setup is None:
+        # GitHub API dapat membutuhkan beberapa saat untuk konsisten
+        # terlihat setelah commit dibuat, jadi verifikasi diulang otomatis
+        # (tanpa meminta pengguna menekan START lagi).
+        verified = False
+        for _attempt in range(10):
+            verified_workflow = client.get_file_text(
+                full_name, f".github/workflows/{current_app.config['RDP_WORKFLOW_FILE']}"
+            )
+            verified_setup = client.get_file_text(full_name, "scripts/setup.ps1")
+            if verified_workflow is not None and verified_setup is not None:
+                verified = True
+                break
+            time.sleep(2)
+        if not verified:
             raise ConfigError(
                 "File proyek belum terverifikasi di repository setelah upload. "
                 "Coba START RDP lagi atau gunakan Sinkronkan file di halaman Repository."
             )
+        _oplog("RDP_PROVISIONING", int(user["id"]), stage="upload_verified", repo=full_name)
 
     client.set_actions_workflow_permissions(full_name)
     if progress and (created or uploaded):
@@ -1565,7 +1577,7 @@ def _redact(text: str, user_id: int, extra_password: str | None = None) -> str:
 
 def _phase_from_logs(text: str) -> str | None:
     markers = [
-        ("Desktop is live", "active"),
+        ("Desktop is live", "ready"),
         ("CONNECTION READY", "ready"),
         ("Publishing connection details", "ready"),
         ("Joining your Tailscale network", "connecting_tailscale"),

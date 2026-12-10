@@ -20,6 +20,9 @@
     ticking: null,
     busy: false,
     lastFailureKey: null,
+    pollFailures: 0,
+    pollWarned: false,
+    autoRevealedFor: null,
   };
 
   const el = {
@@ -275,9 +278,17 @@
   async function loadStatus(first = false) {
     try {
       const data = await api("/api/status");
+      state.pollFailures = 0;
+      state.pollWarned = false;
       renderStatus(data);
     } catch (error) {
-      if (first) toast(error.message, "error");
+      state.pollFailures += 1;
+      if (first) {
+        toast(error.message, "error");
+      } else if (state.pollFailures >= 2 && !state.pollWarned) {
+        state.pollWarned = true;
+        toast(`Pembaruan status gagal: ${error.message}`, "error", 8000);
+      }
     } finally {
       if (state.statusTimer) window.clearTimeout(state.statusTimer);
       state.statusTimer = window.setTimeout(() => {
@@ -337,8 +348,27 @@
     if (!data.active) {
       state.revealed = false;
       state.password = null;
+      state.autoRevealedFor = null;
     }
     updatePasswordLabel();
+
+    // Identitas koneksi (termasuk password milik pemilik sesi) ditampilkan
+    // jelas begitu sesi aktif — tanpa klik tambahan — lewat endpoint reveal
+    // yang sama (tercatat di audit). Tombol mata tetap bisa menyembunyikan.
+    if (data.active && !state.password) {
+      const revealKey = `${data.ip}:${data.expires_at}`;
+      if (state.autoRevealedFor !== revealKey) {
+        state.autoRevealedFor = revealKey;
+        ensurePassword()
+          .then(() => {
+            state.revealed = true;
+            updatePasswordLabel();
+          })
+          .catch(() => {
+            state.autoRevealedFor = null;
+          });
+      }
+    }
   }
 
   function updatePasswordLabel() {
@@ -515,6 +545,13 @@
       renderLogs(data);
     } catch (error) {
       if (force) toast(error.message, "error");
+      if (el.logOutput && !state.logs?.available) {
+        el.logOutput.innerHTML = "";
+        const placeholder = document.createElement("span");
+        placeholder.className = "log-placeholder";
+        placeholder.textContent = error.message;
+        el.logOutput.appendChild(placeholder);
+      }
     }
   }
 

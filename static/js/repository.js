@@ -188,7 +188,9 @@
       accept: "Ya, sinkronkan",
     });
     if (!confirmed) return;
+    const originalHTML = button.innerHTML;
     button.disabled = true;
+    button.textContent = "Menyinkronkan…";
     try {
       const result = await api("/api/repository/sync", { method: "POST" });
       toast(result.message || "Repository disinkronkan.", "success");
@@ -197,6 +199,7 @@
       toast(error.message, "error");
     } finally {
       button.disabled = false;
+      button.innerHTML = originalHTML;
     }
   });
 
