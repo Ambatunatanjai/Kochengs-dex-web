@@ -694,6 +694,18 @@ def _mark_session_failed(session_id: int, user_id: int, message: str) -> None:
     db.add_activity(user_id, message[:500], "error", "provisioning")
 
 
+def _oplog(event: str, user_id: int, session_id: int | None = None, **fields: Any) -> None:
+    """Log operasi terstruktur yang aman: hanya ID, status, dan nama tahap.
+
+    DILARANG mencatat token, auth key, password, client secret, atau cookie
+    melalui helper ini — hanya nilai non-sensitif yang diteruskan pemanggil.
+    """
+    detail = " ".join(f"{key}={value}" for key, value in fields.items() if value is not None)
+    current_app.logger.info(
+        "%s user_id=%s session_id=%s %s", event, user_id, session_id if session_id is not None else "-", detail
+    )
+
+
 def _worker(app, user_id: int, session_id: int) -> None:
     try:
         with app.app_context():
@@ -716,6 +728,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
         info = client.check_token()
         if str(info.get("login", "")).lower() != str(user["login"]).lower():
             raise ConfigError("Token GitHub tidak lagi cocok dengan akun yang login. Simpan token baru di Settings.")
+        _oplog("GITHUB_AUTH_CHECK", user_id, session_id, source=source, result="ok")
 
         tailscale_row = _credential_row(user_id, "tailscale")
         if tailscale_row is None:
@@ -730,6 +743,9 @@ def _provision(app, user_id: int, session_id: int) -> None:
 
         repo = ensure_repository(client, user, config, progress=progress)
         full_name = repo["full_name"]
+        _oplog(
+            "RDP_PROVISIONING", user_id, session_id, stage="repository_ready", repo=full_name, branch=repo.get("branch")
+        )
         db.execute(
             "UPDATE rdp_sessions SET repo_full_name = ? WHERE id = ?",
             (full_name, session_id),
@@ -779,6 +795,15 @@ def _provision(app, user_id: int, session_id: int) -> None:
                 "Masih ada workflow RDP yang berjalan di repository ini. Hentikan sesi tersebut terlebih dahulu."
             )
 
+        _oplog(
+            "GITHUB_WORKFLOW_DISPATCH",
+            user_id,
+            session_id,
+            repo=full_name,
+            workflow=workflow_file,
+            ref=repo["branch"],
+            stage="request",
+        )
         client.dispatch_workflow(full_name, workflow_file, ref=repo["branch"])
         run = _discover_run(client, full_name, workflow_file, known_runs)
         if run is None:
@@ -788,6 +813,14 @@ def _provision(app, user_id: int, session_id: int) -> None:
             )
 
         run_id = int(run["id"])
+        _oplog(
+            "GITHUB_WORKFLOW_DISPATCH",
+            user_id,
+            session_id,
+            result="accepted",
+            run_id=run_id,
+            run_status=run.get("status"),
+        )
         if _cancel_requested(session_id):
             try:
                 client.cancel_run(full_name, run_id)
@@ -851,6 +884,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
             )
         security_audit(user_id, "rdp_started", f"run={run_id}")
     except EncryptionError:
+        _oplog("RDP_OPERATION_FAILED", user_id, session_id, stage="provisioning", error_type="EncryptionError")
         _mark_session_failed(
             session_id,
             user_id,
@@ -859,10 +893,19 @@ def _provision(app, user_id: int, session_id: int) -> None:
         )
         security_audit(user_id, "rdp_start_failed", "encryption_key_mismatch")
     except (ConfigError, GitHubError) as exc:
+        _oplog(
+            "RDP_OPERATION_FAILED",
+            user_id,
+            session_id,
+            stage="provisioning",
+            error_type=type(exc).__name__,
+            message=str(exc)[:300],
+        )
         _mark_session_failed(session_id, user_id, str(exc))
         security_audit(user_id, "rdp_start_failed", str(exc)[:200])
     except Exception:
         current_app.logger.exception("Provisioning RDP gagal untuk user %s", user_id)
+        _oplog("RDP_OPERATION_FAILED", user_id, session_id, stage="provisioning", error_type="UnexpectedError")
         _mark_session_failed(
             session_id,
             user_id,
@@ -946,8 +989,10 @@ def start_session(app, user) -> dict[str, Any]:
     user_id = int(user["id"])
     missing = missing_configuration(user_id)
     if missing:
+        _oplog("RDP_CONFIG_VALIDATION", user_id, result="incomplete", missing=",".join(item["key"] for item in missing))
         labels = ", ".join(item["label"] for item in missing)
         raise ConfigError(f"Konfigurasi belum lengkap: {labels}. Lengkapi terlebih dahulu di Settings.")
+    _oplog("RDP_CONFIG_VALIDATION", user_id, result="ok")
     config = get_config(user_id)
     if config is None:  # pragma: no cover - missing_configuration sudah mencakup kasus ini
         raise ConfigError("Konfigurasi belum lengkap: simpan konfigurasi repository dan RDP di Settings.")
@@ -959,6 +1004,7 @@ def start_session(app, user) -> dict[str, Any]:
     _refresh_latest(user_id)
     active = _active_session_for(user_id)
     if active:
+        _oplog("RDP_OPERATION_FAILED", user_id, int(active["id"]), reason="active_session_exists")
         raise ActiveSessionError("Masih ada sesi RDP yang aktif. Hentikan sesi tersebut sebelum memulai yang baru.")
 
     with _worker_lock:
@@ -992,6 +1038,7 @@ def start_session(app, user) -> dict[str, Any]:
 
     db.add_activity(user_id, "START RDP diminta.", "info", "session")
     security_audit(user_id, "rdp_start_requested", f"session={session_id}")
+    _oplog("RDP_START_REQUEST", user_id, session_id)
 
     if current_app.config.get("PROVISION_ASYNC", True):
         thread = threading.Thread(
@@ -1362,6 +1409,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
         }
 
     if row["status"] == PROVISIONING_STATUS or row["run_id"] is None:
+        _oplog("RDP_STOP_REQUEST", user_id, int(row["id"]), run_id=row["run_id"], stage="provisioning")
         db.execute(
             "UPDATE rdp_sessions SET cancel_requested = 1, status = 'cancelling', "
             "phase = 'cancelling', progress_note = 'Permintaan penghentian diterima' WHERE id = ?",
@@ -1382,6 +1430,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
         raise ConfigError("Konfigurasi repository tidak ditemukan.")
     full_name = row["repo_full_name"] or f"{config['repo_owner']}/{config['repo_name']}"
     client = client_for_user(user_id)
+    _oplog("RDP_STOP_REQUEST", user_id, int(row["id"]), run_id=row["run_id"], repo=full_name)
     cancelled_requested = False
     try:
         client.cancel_run(full_name, int(row["run_id"]))
@@ -1395,7 +1444,17 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
     while True:
         try:
             run = client.get_run(full_name, int(row["run_id"]))
-        except GitHubError:
+        except GitHubError as exc:
+            if exc.status == 404:
+                # Run tidak ditemukan lagi di GitHub: sesi benar-benar sudah
+                # tidak berjalan, jadi STOP terkonfirmasi dan baris sesi
+                # ditandai selesai agar tidak terbaca aktif lagi.
+                confirmed = True
+                db.execute(
+                    "UPDATE rdp_sessions SET status = 'completed', conclusion = 'cancelled', "
+                    "finished_at = ?, last_checked_at = ? WHERE id = ?",
+                    (db.iso(), db.iso(), row["id"]),
+                )
             break
         if run.get("status") == "completed":
             confirmed = True
@@ -1414,6 +1473,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
         "success" if confirmed else "warning",
         "session",
     )
+    _oplog("RDP_STOP_CONFIRMATION", user_id, int(row["id"]), run_id=row["run_id"], confirmed=confirmed)
     security_audit(user_id, "rdp_stop", f"run={row['run_id']} confirmed={confirmed}")
     return {
         "ok": True,
@@ -1433,9 +1493,16 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
 def restart_session(app, user) -> dict[str, Any]:
     user_id = int(user["id"])
     row = latest_session_row(user_id)
+    _oplog(
+        "RDP_RESTART_REQUEST",
+        user_id,
+        int(row["id"]) if row else None,
+        active=bool(row and _session_is_active(row)),
+    )
     if row and _session_is_active(row):
         stop_result = stop_session(user, wait_seconds=20)
         if not stop_result.get("confirmed"):
+            _oplog("RDP_OPERATION_FAILED", user_id, int(row["id"]), stage="restart", reason="stop_unconfirmed")
             raise ActiveSessionError(
                 "Sesi sebelumnya belum berhenti menurut GitHub. Tunggu sampai status berhenti, lalu coba restart lagi."
             )

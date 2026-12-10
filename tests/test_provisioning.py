@@ -287,3 +287,23 @@ def test_stale_provisioning_session_is_marked_failed_in_status(app, client, fake
     assert session["status"] == "completed"
     assert session["conclusion"] == "failure"
     assert "tidak selesai" in (session["error"] or "")
+
+
+def test_stop_confirmed_when_run_no_longer_exists_on_github(app, client, fake_github):
+    """Bila run sudah tidak ada di GitHub (404), STOP harus terkonfirmasi
+    dan sesi tidak boleh terbaca aktif lagi pada polling berikutnya."""
+    _user_id, csrf = login_client(app, client)
+    save_config(client)
+    start(client, csrf)
+
+    fake_github.runs[FULL_NAME] = []
+
+    response = client.post("/api/stop", headers={"X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    payload = response.get_json()
+    assert payload["confirmed"] is True
+    assert payload["active"] is False
+
+    session = client.get("/api/status").get_json()["session"]
+    assert session["status"] == "completed"
+    assert session["active"] is False
