@@ -17,7 +17,7 @@ from typing import Any
 
 from flask import current_app
 
-from . import db
+from . import db, gateway
 from .crypto import EncryptionError, decrypt_text, encrypt_text, generate_password
 from .github import GitHubClient, GitHubError
 from .tailscale import validate_auth_key
@@ -92,6 +92,25 @@ def duration_label(minutes: int | None) -> str:
     return f"{minutes} menit"
 
 
+def _connection_mode_options() -> list[dict[str, Any]]:
+    """Opsi metode koneksi untuk UI. Tailscale selalu pertama (Recommended)."""
+    return [
+        {
+            "value": gateway.MODE_TAILSCALE,
+            "label": "Tailscale",
+            "badge": "Recommended",
+            "description": "Koneksi privat melalui tailnet Tailscale Anda (paling aman).",
+        },
+        {
+            "value": gateway.MODE_GATEWAY,
+            "label": "Public VPS Gateway",
+            "badge": "No Tailscale",
+            "description": "Koneksi melalui IP publik VPS gateway — tanpa aplikasi Tailscale.",
+            "configured": gateway.is_configured(),
+        },
+    ]
+
+
 def allowed_durations_payload() -> list[dict[str, Any]]:
     allowed = _cfg("ALLOWED_SESSION_MINUTES", ALLOWED_SESSION_MINUTES) or ALLOWED_SESSION_MINUTES
     return [{"minutes": int(m), "label": duration_label(int(m))} for m in allowed]
@@ -129,6 +148,7 @@ PHASE_ORDER = [
     "windows_installing",
     "configuring_rdp",
     "connecting_tailscale",
+    "connecting_gateway",
     "ready",
     "finished",
 ]
@@ -210,7 +230,7 @@ def _decryptable(ciphertext: str | None) -> bool:
         return False
 
 
-def missing_configuration(user_id: int) -> list[dict[str, Any]]:
+def missing_configuration(user_id: int, connection_mode: str | None = None) -> list[dict[str, Any]]:
     """Daftar konfigurasi yang benar-benar belum tersedia untuk START.
 
     Setiap item diambil dari sumber datanya sendiri (baris kredensial /
@@ -237,25 +257,41 @@ def missing_configuration(user_id: int) -> list[dict[str, Any]]:
                 "href": "#github",
             }
         )
-    tailscale_row = _credential_row(user_id, "tailscale")
-    if tailscale_row is None:
-        missing.append(
-            {
-                "key": "tailscale",
-                "label": "Tailscale auth key",
-                "href": "#tailscale",
-            }
-        )
-    elif not _decryptable(tailscale_row["ciphertext"]):
-        missing.append(
-            {
-                "key": "tailscale",
-                "label": "Tailscale auth key (tersimpan tetapi tidak dapat dibuka — simpan ulang key)",
-                "href": "#tailscale",
-            }
-        )
-
+    # Mode koneksi efektif: argumen eksplisit menang, lalu preferensi
+    # tersimpan, lalu default lama (tailscale) agar pengguna lama tidak
+    # berubah perilaku. Auth key Tailscale hanya wajib untuk mode
+    # tailscale; mode gateway memakai FRPS pada VPS publik.
     config = get_config(user_id)
+    effective_mode = gateway.normalize_mode(connection_mode)
+    if connection_mode is None and config is not None:
+        effective_mode = gateway.normalize_mode(_col(config, "preferred_connection_mode", "tailscale"), "tailscale")
+    if effective_mode == gateway.MODE_GATEWAY and not gateway.is_configured():
+        missing.append(
+            {
+                "key": "gateway",
+                "label": "Public VPS Gateway belum dikonfigurasi administrator",
+                "href": "#connection-mode",
+            }
+        )
+    tailscale_row = _credential_row(user_id, "tailscale")
+    if effective_mode != gateway.MODE_GATEWAY:
+        if tailscale_row is None:
+            missing.append(
+                {
+                    "key": "tailscale",
+                    "label": "Tailscale auth key",
+                    "href": "#tailscale",
+                }
+            )
+        elif not _decryptable(tailscale_row["ciphertext"]):
+            missing.append(
+                {
+                    "key": "tailscale",
+                    "label": "Tailscale auth key (tersimpan tetapi tidak dapat dibuka — simpan ulang key)",
+                    "href": "#tailscale",
+                }
+            )
+
     if config is None:
         missing.append(
             {
@@ -441,6 +477,24 @@ def save_configuration(user, data) -> dict[str, Any]:
             f"dan {current_app.config['MAX_SESSION_MINUTES']} menit."
         )
 
+    # Metode koneksi pilihan pengguna. Tanpa nilai eksplisit, preferensi
+    # tersimpan lama dipakai; pengguna baru/lama tanpa preferensi selalu
+    # mulai dari Tailscale (Recommended, perilaku lama dipertahankan).
+    raw_mode = data.get("connection_mode", data.get("mode"))
+    if raw_mode is not None and str(raw_mode).strip() != "":
+        effective_mode = gateway.normalize_mode(raw_mode, None)
+        if effective_mode is None:
+            raise ConfigError("Metode koneksi tidak valid. Pilihan: Tailscale atau Public VPS Gateway.")
+    elif existing is not None:
+        effective_mode = gateway.normalize_mode(_col(existing, "preferred_connection_mode", "tailscale"), "tailscale")
+    else:
+        effective_mode = gateway.MODE_TAILSCALE
+    if effective_mode == gateway.MODE_GATEWAY:
+        try:
+            gateway.require_configured()
+        except gateway.GatewayError as exc:
+            raise ConfigError(str(exc)) from exc
+
     github_token = (data.get("github_token") or "").strip()
     tailscale_key = (data.get("tailscale_auth_key") or "").strip()
     requested_password = data.get("rdp_password") or ""
@@ -479,8 +533,8 @@ def save_configuration(user, data) -> dict[str, Any]:
         if not result["valid"]:
             details = " ".join(item["message"] for item in result["checks"] if not item["ok"])
             raise ConfigError((result["message"] + " " + details).strip())
-    elif not _credential_row(user_id, "tailscale"):
-        raise ConfigError("Tailscale auth key wajib diisi.")
+    elif effective_mode != gateway.MODE_GATEWAY and not _credential_row(user_id, "tailscale"):
+        raise ConfigError("Tailscale auth key wajib diisi untuk metode Tailscale.")
 
     if requested_password:
         validate_rdp_password(requested_password)
@@ -525,7 +579,7 @@ def save_configuration(user, data) -> dict[str, Any]:
         db.execute(
             "UPDATE rdp_configs SET repo_name = ?, repo_visibility = ?, repo_url = ?, "
             "setup_state = ?, rdp_username = ?, password_ciphertext = ?, "
-            "password_generated = ?, session_minutes = ?, updated_at = ? WHERE user_id = ?",
+            "password_generated = ?, session_minutes = ?, preferred_connection_mode = ?, updated_at = ? WHERE user_id = ?",
             (
                 repo_name,
                 visibility,
@@ -535,6 +589,7 @@ def save_configuration(user, data) -> dict[str, Any]:
                 ciphertext,
                 generated,
                 minutes,
+                effective_mode,
                 now,
                 user_id,
             ),
@@ -543,7 +598,7 @@ def save_configuration(user, data) -> dict[str, Any]:
         db.execute(
             "INSERT INTO rdp_configs (user_id, repo_owner, repo_name, repo_visibility, repo_url, "
             "setup_state, rdp_username, password_ciphertext, password_generated, session_minutes, "
-            "created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "preferred_connection_mode, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 login,
@@ -555,6 +610,7 @@ def save_configuration(user, data) -> dict[str, Any]:
                 ciphertext,
                 generated,
                 minutes,
+                effective_mode,
                 now,
                 now,
             ),
@@ -594,6 +650,9 @@ def public_config(user_id: int) -> dict[str, Any]:
             "preferred_duration_minutes": default_duration_minutes(user_id),
             "preferred_duration_label": duration_label(default_duration_minutes(user_id)),
             "preferred_auto_run_enabled": False,
+            "preferred_connection_mode": gateway.MODE_TAILSCALE,
+            "connection_modes": _connection_mode_options(),
+            "gateway": gateway.gateway_payload(),
             "repo_size_kb": None,
             "repo_size_checked_at": None,
         }
@@ -624,6 +683,11 @@ def public_config(user_id: int) -> dict[str, Any]:
             int(_col(row, "preferred_duration_minutes") or default_duration_minutes(user_id))
         ),
         "preferred_auto_run_enabled": bool(_col(row, "preferred_auto_run_enabled", 0)),
+        "preferred_connection_mode": gateway.normalize_mode(
+            _col(row, "preferred_connection_mode", gateway.MODE_TAILSCALE), gateway.MODE_TAILSCALE
+        ),
+        "connection_modes": _connection_mode_options(),
+        "gateway": gateway.gateway_payload(),
         "repo_size_kb": _col(row, "repo_size_kb"),
         "repo_size_checked_at": _col(row, "repo_size_checked_at"),
     }
@@ -632,6 +696,27 @@ def public_config(user_id: int) -> dict[str, Any]:
 # ---------------------------------------------------------------------------
 # Pilihan RUN: durasi sesi, auto-run, persistent storage
 # ---------------------------------------------------------------------------
+def _resolve_connection_mode(data: dict[str, Any], config) -> str:
+    """Metode koneksi sesi: eksplisit dari klien menang, lalu preferensi
+    tersimpan, lalu default lama Tailscale. Nilai tak dikenal ditolak;
+    mode gateway wajib terkonfigurasi di server."""
+    raw = data.get("connection_mode", data.get("mode"))
+    if raw is not None and str(raw).strip() != "":
+        mode = gateway.normalize_mode(raw, None)
+        if mode is None:
+            raise ConfigError("Metode koneksi tidak valid. Pilihan: Tailscale atau Public VPS Gateway.")
+    elif config is not None:
+        mode = gateway.normalize_mode(_col(config, "preferred_connection_mode", "tailscale"), "tailscale")
+    else:
+        mode = gateway.MODE_TAILSCALE
+    if mode == gateway.MODE_GATEWAY:
+        try:
+            gateway.require_configured()
+        except gateway.GatewayError as exc:
+            raise ConfigError(str(exc)) from exc
+    return mode
+
+
 def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[str, Any]:
     """Validasi pilihan sebelum RUN secara ketat di backend.
 
@@ -661,6 +746,7 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
                 "duration_minutes": duration,
                 "auto_run_enabled": auto_run,
                 "persistent_enabled": _resolve_persistent(data, config),
+                "connection_mode": _resolve_connection_mode(data, config),
             }
         configured = int(_col(config, "session_minutes", 0) or 0)
         if not configured:
@@ -686,6 +772,7 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
         "duration_minutes": duration,
         "auto_run_enabled": _resolve_auto_run(data, config, duration),
         "persistent_enabled": _resolve_persistent(data, config),
+        "connection_mode": _resolve_connection_mode(data, config),
     }
 
 
@@ -740,15 +827,23 @@ def set_rdp_preferences(user_id: int, data: dict[str, Any] | None) -> dict[str, 
         auto_run = bool(_col(config, "preferred_auto_run_enabled", 0))
     if int(duration) != int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)):
         auto_run = False
+    connection_mode = _resolve_connection_mode(data, config)
     db.execute(
-        "UPDATE rdp_configs SET preferred_duration_minutes = ?, preferred_auto_run_enabled = ? WHERE user_id = ?",
-        (int(duration), 1 if auto_run else 0, user_id),
+        "UPDATE rdp_configs SET preferred_duration_minutes = ?, preferred_auto_run_enabled = ?, "
+        "preferred_connection_mode = ? WHERE user_id = ?",
+        (int(duration), 1 if auto_run else 0, connection_mode, user_id),
     )
-    security_audit(user_id, "rdp_preferences_saved", f"duration={int(duration)} auto_run={bool(auto_run)}")
+    security_audit(
+        user_id,
+        "rdp_preferences_saved",
+        f"duration={int(duration)} auto_run={bool(auto_run)} mode={connection_mode}",
+    )
     return {
         "duration_minutes": int(duration),
         "duration_label": duration_label(int(duration)),
         "auto_run_enabled": bool(auto_run),
+        "connection_mode": connection_mode,
+        "connection_mode_label": gateway.mode_label(connection_mode),
     }
 
 
@@ -1350,6 +1445,7 @@ def _mark_session_failed(session_id: int, user_id: int, message: str) -> None:
         "phase = 'failed', error = ?, finished_at = ?, last_checked_at = ? WHERE id = ?",
         (message[:1000], db.iso(), db.iso(), session_id),
     )
+    gateway.release_tunnel(session_id)
     db.add_activity(user_id, message[:500], "error", "provisioning")
 
 
@@ -1389,12 +1485,15 @@ def _provision(app, user_id: int, session_id: int) -> None:
             raise ConfigError("Token GitHub tidak lagi cocok dengan akun yang login. Simpan token baru di Settings.")
         _oplog("GITHUB_AUTH_CHECK", user_id, session_id, source=source, result="ok")
 
-        tailscale_row = _credential_row(user_id, "tailscale")
-        if tailscale_row is None:
-            raise ConfigError("Tailscale auth key belum disimpan.")
-        tailscale_key = decrypt_text(tailscale_row["ciphertext"])
-        password = decrypt_text(config["password_ciphertext"])
         session_row = db.query_one("SELECT * FROM rdp_sessions WHERE id = ?", (session_id,))
+        run_mode = gateway.normalize_mode(_col(session_row, "connection_mode", "tailscale"), "tailscale")
+        tailscale_key = ""
+        if run_mode != gateway.MODE_GATEWAY:
+            tailscale_row = _credential_row(user_id, "tailscale")
+            if tailscale_row is None:
+                raise ConfigError("Tailscale auth key belum disimpan.")
+            tailscale_key = decrypt_text(tailscale_row["ciphertext"])
+        password = decrypt_text(config["password_ciphertext"])
         # Durasi & persistent adalah snapshot pilihan saat RUN (sudah
         # divalidasi backend), bukan nilai konfigurasi yang mungkin berubah
         # di tengah provisioning.
@@ -1417,6 +1516,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
         )
 
         if _cancel_requested(session_id):
+            gateway.release_tunnel(session_id)
             _set_progress(session_id, "cancelled", "Provisioning dibatalkan", "cancelled")
             db.execute(
                 "UPDATE rdp_sessions SET conclusion = 'cancelled', finished_at = ? WHERE id = ?",
@@ -1426,7 +1526,27 @@ def _provision(app, user_id: int, session_id: int) -> None:
             return
 
         _set_progress(session_id, "configuring_secrets", "Mengatur GitHub Actions secrets")
+        # TS_AUTHKEY selalu ditimpa eksplisit: mode gateway mengosongkannya
+        # agar secret lama dari sesi Tailscale sebelumnya tidak tertinggal
+        # di repository, dan sebaliknya runner gateway tidak pernah
+        # menerima auth key pengguna.
         client.set_secret(full_name, "TS_AUTHKEY", tailscale_key)
+        client.set_secret(full_name, "CONNECTION_MODE", run_mode)
+        if run_mode == gateway.MODE_GATEWAY:
+            tunnel = gateway.tunnel_for_session(session_id)
+            tunnel_token = gateway.session_tunnel_token(session_id)
+            if tunnel is None or not tunnel_token:
+                raise ConfigError(
+                    "Alokasi Public VPS Gateway untuk sesi ini tidak ditemukan. Hentikan sesi lalu coba START lagi."
+                )
+            client.set_secret(full_name, "FRP_SERVER_HOST", gateway.public_host())
+            client.set_secret(full_name, "FRP_SERVER_PORT", str(gateway.bind_port()))
+            client.set_secret(full_name, "FRP_TOKEN", gateway.shared_token())
+            client.set_secret(full_name, "FRPC_PROXY_NAME", str(tunnel["proxy_name"]))
+            client.set_secret(full_name, "FRPC_REMOTE_PORT", str(tunnel["gateway_port"]))
+            client.set_secret(full_name, "GATEWAY_TUNNEL_TOKEN", tunnel_token)
+            # Token sesi plaintext hanya hidup sampai diteruskan ke runner.
+            gateway.clear_tunnel_token(session_id)
         client.set_secret(full_name, "RDP_USER", config["rdp_username"])
         client.set_secret(full_name, "RDP_PASSWORD", password)
         client.set_secret(full_name, "SESSION_MINUTES", str(run_duration))
@@ -1444,12 +1564,17 @@ def _provision(app, user_id: int, session_id: int) -> None:
         client.set_actions_workflow_permissions(full_name)
         db.add_activity(
             user_id,
-            "GitHub Actions secrets (TS_AUTHKEY, RDP_USER, RDP_PASSWORD, SESSION_MINUTES) dikonfigurasi.",
+            (
+                "GitHub Actions secrets (FRP_SERVER_HOST, FRPC_REMOTE_PORT, RDP_USER, RDP_PASSWORD, SESSION_MINUTES) dikonfigurasi untuk Public VPS Gateway."
+                if run_mode == gateway.MODE_GATEWAY
+                else "GitHub Actions secrets (TS_AUTHKEY, RDP_USER, RDP_PASSWORD, SESSION_MINUTES) dikonfigurasi."
+            ),
             "success",
             "repository",
         )
 
         if _cancel_requested(session_id):
+            gateway.release_tunnel(session_id)
             _set_progress(session_id, "cancelled", "Provisioning dibatalkan", "cancelled")
             db.execute(
                 "UPDATE rdp_sessions SET conclusion = 'cancelled', finished_at = ? WHERE id = ?",
@@ -1682,7 +1807,7 @@ def start_session(
     if fresh_user is not None and str(_col(fresh_user, "status", "active") or "active").lower() == "banned":
         raise ConfigError("Akun Anda dibanned dan tidak dapat menjalankan RDP.")
     choice = validate_start_selection(selection, user_id)
-    missing = missing_configuration(user_id)
+    missing = missing_configuration(user_id, choice.get("connection_mode"))
     if missing:
         _oplog("RDP_CONFIG_VALIDATION", user_id, result="incomplete", missing=",".join(item["key"] for item in missing))
         labels = ", ".join(item["label"] for item in missing)
@@ -1723,8 +1848,8 @@ def start_session(
         cursor = db.execute(
             "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, started_at, expires_at, "
             "password_ciphertext, duration_minutes, auto_run_enabled, auto_run_state, restart_attempt, "
-            "parent_session_id, persistent_enabled, persistent_storage_id, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "parent_session_id, persistent_enabled, persistent_storage_id, connection_mode, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 PROVISIONING_STATUS,
@@ -1740,6 +1865,7 @@ def start_session(
                 int(parent_session_id) if parent_session_id else None,
                 1 if choice["persistent_enabled"] else 0,
                 storage_id,
+                choice.get("connection_mode") or gateway.MODE_TAILSCALE,
                 db.iso(now_dt),
             ),
         )
@@ -1753,10 +1879,27 @@ def start_session(
             _active_workers.discard(user_id)
         raise
 
+    # Mode gateway: alokasikan port publik unik + identitas tunnel untuk
+    # sesi ini SEBELUM provisioning. Kegagalan alokasi menggagalkan sesi
+    # secara eksplisit (tidak pernah jatuh diam-diam ke port bersama).
+    if choice.get("connection_mode") == gateway.MODE_GATEWAY:
+        try:
+            gateway.allocate_tunnel(
+                user_id,
+                session_id,
+                db.iso(now_dt + timedelta(minutes=int(choice["duration_minutes"]))),
+            )
+        except gateway.GatewayError as exc:
+            _mark_session_failed(session_id, user_id, str(exc))
+            with _worker_lock:
+                _active_workers.discard(user_id)
+            raise ConfigError(str(exc)) from exc
+
     db.add_activity(
         user_id,
         "START RDP diminta"
         f" (durasi {duration_label(int(choice['duration_minutes']))}"
+        + f"; metode {gateway.mode_label(choice.get('connection_mode'))}"
         + ("; auto-run aktif." if choice["auto_run_enabled"] else "."),
         "info",
         "session",
@@ -1808,6 +1951,8 @@ def _status_label(row, active: bool) -> str:
             return "Kedaluwarsa"
         if row["connection_ready"]:
             return "RDP aktif"
+        if phase == "connecting_gateway":
+            return "Menghubungkan VPS Gateway"
         if phase in {"connecting_tailscale", "ready"}:
             return "Menghubungkan Tailscale"
         if phase == "configuring_rdp":
@@ -1895,6 +2040,13 @@ def public_session(row) -> dict[str, Any] | None:
         "restart_attempt": int(_col(row, "restart_attempt", 0) or 0),
         "parent_session_id": _col(row, "parent_session_id"),
         "persistent_enabled": bool(_col(row, "persistent_enabled", 0)),
+        "connection_mode": gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale"),
+        "connection_mode_label": gateway.mode_label(_col(row, "connection_mode", "tailscale")),
+        "gateway_port": _col(row, "gateway_port"),
+        "gateway_public_host": gateway.public_host() or None,
+        "gateway_tunnel_id": _col(row, "gateway_tunnel_id"),
+        "gateway_status": _col(row, "gateway_status", "none") or "none",
+        "gateway_error": _col(row, "gateway_error"),
         "error": row["error"],
         "created_at": row["created_at"],
     }
@@ -1977,6 +2129,9 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
         phase = "workflow_running"
 
     connection_error = None
+    session_mode = gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale")
+    gateway_status = _col(row, "gateway_status", "none") or "none"
+    gateway_error = _col(row, "gateway_error")
     baselined = int(_col(row, "expiry_baselined", 0) or 0)
     persistent_stats: dict[str, Any] | None = None
     metrics_update: dict[str, Any] | None = None
@@ -1988,7 +2143,33 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             if raw:
                 connection = json.loads(raw)
                 run_matches = str(connection.get("run_id") or "") == str(row["run_id"])
-                if run_matches and connection.get("ready"):
+                # Mode gateway: connection.json dari runner saja tidak
+                # cukup. Identitas tunnel (tunnel_id + port alokasi panel)
+                # harus cocok DAN endpoint publik sesi harus terverifikasi
+                # dengan probe TCP dari panel sebelum sesi dinyatakan
+                # Ready. Sebelum itu sesi tetap pada fase connecting_gateway.
+                gateway_blocked = False
+                if run_matches and connection.get("ready") and session_mode == gateway.MODE_GATEWAY:
+                    try:
+                        gw_port = int(connection.get("gateway_port") or 0)
+                    except (TypeError, ValueError):
+                        gw_port = 0
+                    tunnel_matches = (
+                        str(connection.get("gateway_tunnel_id") or "") == str(_col(row, "gateway_tunnel_id") or "")
+                        and gw_port == int(_col(row, "gateway_port") or 0)
+                        and bool(connection.get("frpc_ready"))
+                    )
+                    if not tunnel_matches:
+                        gateway_blocked = True
+                        gateway_status = "tunnel_starting"
+                        gateway_error = "Menunggu FRPC pada runner membuat tunnel VPS Gateway."
+                    elif bool(_cfg("GATEWAY_VERIFY_ENABLED", True)) and not gateway.probe_gateway_port(gw_port):
+                        gateway_blocked = True
+                        gateway_status = "verifying"
+                        gateway_error = (
+                            "Endpoint VPS Gateway belum terverifikasi dari panel; pemeriksaan diulang otomatis."
+                        )
+                if run_matches and connection.get("ready") and not gateway_blocked:
                     connection_ready = 1
                     ip = connection.get("ip") or ip
                     hostname = connection.get("hostname") or hostname
@@ -2020,6 +2201,14 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
                     else:
                         expires_at = connection.get("expires_at") or expires_at
                     metrics_update = _metrics_from_source(connection, row) or metrics_update
+                    if session_mode == gateway.MODE_GATEWAY:
+                        # Alamat tampil untuk gateway selalu IP publik VPS
+                        # + port alokasi panel, bukan nilai dari runner.
+                        if gateway.public_host():
+                            ip = gateway.public_host()
+                        port = int(_col(row, "gateway_port") or port)
+                        gateway_status = "ready"
+                        gateway_error = None
                     if _col(row, "persistent_enabled", 0) and connection.get("persistent_restored_files") is not None:
                         persistent_stats = {
                             "file_count": connection.get("persistent_restored_files"),
@@ -2050,13 +2239,14 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             phase = "finished"
         else:
             phase = "finished"
-    elif phase not in {"ready", "configuring_rdp", "connecting_tailscale", "windows_installing"}:
+    elif phase not in {"ready", "configuring_rdp", "connecting_tailscale", "connecting_gateway", "windows_installing"}:
         phase = "workflow_running"
 
     db.execute(
         "UPDATE rdp_sessions SET status = ?, conclusion = ?, phase = ?, connection_ready = ?, "
         "ip = ?, hostname = ?, port = ?, rdp_username = ?, started_at = ?, expires_at = ?, "
         "finished_at = ?, error = ?, last_checked_at = ?, expiry_baselined = ?, "
+        "gateway_status = ?, gateway_error = ?, "
         "runner_cpu_load_percent = ?, runner_cpu_count = ?, runner_ram_total_bytes = ?, "
         "runner_ram_free_bytes = ?, runner_disk_total_bytes = ?, runner_disk_free_bytes = ?, "
         "runner_metrics_at = ? WHERE id = ?",
@@ -2075,6 +2265,8 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             connection_error,
             db.iso(),
             baselined,
+            gateway_status,
+            gateway_error,
             metrics_update["cpu_load_percent"] if metrics_update else _col(row, "runner_cpu_load_percent"),
             metrics_update["cpu_count"] if metrics_update else _col(row, "runner_cpu_count"),
             metrics_update["ram_total_bytes"] if metrics_update else _col(row, "runner_ram_total_bytes"),
@@ -2085,6 +2277,15 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             row["id"],
         ),
     )
+    if session_mode == gateway.MODE_GATEWAY:
+        if status == "completed":
+            # Workflow selesai/berhenti terkonfirmasi GitHub: tunnel pasti
+            # mati bersama runner, alokasi port baru boleh dilepas.
+            gateway.release_tunnel(int(row["id"]))
+        else:
+            gateway.update_tunnel_expiry(int(row["id"]), expires_at)
+            if gateway_status == "ready":
+                gateway.set_gateway_status(int(row["id"]), "ready", tunnel_status="active")
     if persistent_stats:
         try:
             db.execute(
@@ -2179,18 +2380,25 @@ def status_payload(user) -> dict[str, Any]:
         "durations": allowed_durations_payload(),
         "default_duration_minutes": default_duration_minutes(user_id),
         "auto_run_duration_minutes": int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
+        "gateway": gateway.gateway_payload(),
         "persistent": persistent_payload(user_id),
         "server_time": db.iso(),
     }
 
 
 def build_phases(session_row, config: dict[str, Any]) -> list[dict[str, Any]]:
+    session_mode = (
+        gateway.normalize_mode(_col(session_row, "connection_mode", "tailscale"), "tailscale")
+        if session_row is not None
+        else gateway.normalize_mode(config.get("preferred_connection_mode"), "tailscale")
+    )
+    connection_label = "Koneksi VPS Gateway (FRP)" if session_mode == gateway.MODE_GATEWAY else "Koneksi Tailscale"
     definitions = [
         ("repository", "Repository GitHub siap"),
         ("workflow", "Workflow dijalankan"),
         ("windows", "Instalasi Windows"),
         ("rdp", "Konfigurasi Remote Desktop"),
-        ("tailscale", "Koneksi Tailscale"),
+        ("tailscale", connection_label),
         ("ready", "RDP siap digunakan"),
     ]
     if not config.get("configured"):
@@ -2222,7 +2430,9 @@ def build_phases(session_row, config: dict[str, Any]) -> list[dict[str, Any]]:
             else "pending"
         ),
         "rdp": "done" if done_ready else ("active" if phase == "configuring_rdp" else "pending"),
-        "tailscale": "done" if done_ready else ("active" if phase == "connecting_tailscale" else "pending"),
+        "tailscale": "done"
+        if done_ready
+        else ("active" if phase in {"connecting_tailscale", "connecting_gateway"} else "pending"),
         "ready": "done" if done_ready else ("active" if phase == "ready" else "pending"),
     }
     if failed:
@@ -2292,6 +2502,33 @@ def connection_payload(user, reveal: bool = False) -> dict[str, Any]:
         "remaining_seconds": _remaining_seconds(row["expires_at"]) if active else 0,
         "status_label": _status_label(row, active),
         "workflow_url": row["workflow_url"],
+        "connection_mode": gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale"),
+        "gateway_host": gateway.public_host() or None,
+        "gateway_port": _col(row, "gateway_port"),
+        "gateway_status": _col(row, "gateway_status", "none") or "none",
+        "gateway_error": _col(row, "gateway_error"),
+        "endpoint": (
+            f"{gateway.public_host()}:{_col(row, 'gateway_port')}"
+            if _col(row, "connection_mode") == gateway.MODE_GATEWAY
+            and gateway.public_host()
+            and _col(row, "gateway_port")
+            else (f"{row['ip']}:{row['port']}" if row["ip"] and row["port"] else None)
+        ),
+        "frpc_status": _col(row, "gateway_status", "none")
+        if _col(row, "connection_mode") == gateway.MODE_GATEWAY
+        else None,
+        "frps_status": (
+            "active"
+            if _col(row, "gateway_status") == "ready"
+            else (
+                "verifying"
+                if _col(row, "gateway_status") in {"allocated", "tunnel_starting", "verifying"}
+                else _col(row, "gateway_status")
+            )
+        )
+        if _col(row, "connection_mode") == gateway.MODE_GATEWAY
+        else None,
+        "rdp_endpoint_reachable": bool(connection_active),
     }
 
 
@@ -2314,6 +2551,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
             )
             db.add_activity(user_id, "Auto-run dinonaktifkan atas permintaan pengguna.", "warning", "session")
             security_audit(user_id, "auto_run_disabled_by_stop", f"session={row['id']}")
+        gateway.release_tunnel(int(row["id"]))
         return {
             "ok": True,
             "active": False,
@@ -2391,6 +2629,10 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
             break
         time.sleep(2)
 
+    if confirmed:
+        # GitHub mengonfirmasi workflow berhenti: FRPC pada runner pasti
+        # mati, alokasi port gateway sesi ini aman dilepas.
+        gateway.release_tunnel(int(row["id"]))
     _refresh_latest(user_id, force=True)
     fresh = latest_session_row(user_id)
     db.add_activity(
@@ -2440,6 +2682,14 @@ def restart_session(
             "auto_run_enabled": bool(_col(row, "auto_run_enabled", 0))
             and int(duration) == int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
             "persistent_enabled": bool(_col(row, "persistent_enabled", 0)),
+            "connection_mode": gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale"),
+        }
+    if selection is not None and row is not None and not selection.get("connection_mode"):
+        # Restart dengan pilihan eksplisit tetap mewarisi metode sesi lama
+        # bila klien tidak mengirim metode (perilaku lama dipertahankan).
+        selection = {
+            **dict(selection),
+            "connection_mode": gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale"),
         }
     if row and _session_is_active(row):
         stop_result = stop_session(user, wait_seconds=20)
@@ -2478,6 +2728,7 @@ def _mark_session_expired(row, *, from_completed: bool = False) -> bool:
     )
     if not cursor.rowcount:
         return False
+    gateway.release_tunnel(int(row["id"]))
     user_id = int(row["user_id"])
     suffix = " Auto-run akan menjalankan sesi baru." if was_auto else ""
     db.add_activity(user_id, f"Sesi RDP kedaluwarsa dan dihentikan otomatis.{suffix}", "warning", "session")
@@ -2552,6 +2803,7 @@ def expire_due_sessions() -> list[int]:
     for row in rows:
         if _mark_session_expired(row, from_completed=True):
             processed.append(int(row["id"]))
+    gateway.release_stale_tunnels()
     return processed
 
 
@@ -2674,6 +2926,7 @@ def run_auto_run_due(app) -> list[int]:
                     "duration_minutes": int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
                     "auto_run_enabled": True,
                     "persistent_enabled": bool(_col(config, "persistent_enabled", 0)),
+                    "connection_mode": gateway.normalize_mode(_col(row, "connection_mode", "tailscale"), "tailscale"),
                 },
                 parent_session_id=int(row["id"]),
                 restart_attempt=chain + 1,
@@ -2729,6 +2982,17 @@ def _redact(text: str, user_id: int, extra_password: str | None = None) -> str:
             secrets_to_hide.append(decrypt_text(config["password_ciphertext"]))
         except Exception:
             pass
+    frp_token = str(_cfg("FRP_TOKEN", "") or "")
+    if frp_token:
+        secrets_to_hide.append(frp_token)
+    try:
+        latest = latest_session_row(user_id)
+        if latest is not None:
+            tunnel_token = gateway.session_tunnel_token(int(latest["id"]))
+            if tunnel_token:
+                secrets_to_hide.append(tunnel_token)
+    except Exception:
+        pass
     for secret in secrets_to_hide:
         if secret and len(secret) >= 6:
             cleaned = cleaned.replace(secret, "[redacted]")
@@ -2740,6 +3004,8 @@ def _phase_from_logs(text: str) -> str | None:
         ("Desktop is live", "ready"),
         ("CONNECTION READY", "ready"),
         ("Publishing connection details", "ready"),
+        ("Starting FRPC tunnel", "connecting_gateway"),
+        ("FRPC tunnel", "connecting_gateway"),
         ("Joining your Tailscale network", "connecting_tailscale"),
         ("Turning on Remote Desktop", "configuring_rdp"),
         ("Creating the desktop account", "configuring_rdp"),
@@ -3083,6 +3349,8 @@ def delete_configuration(user_id: int, delete_repository: bool = False) -> dict[
         (user_id,),
     )
     db.execute("DELETE FROM rdp_configs WHERE user_id = ?", (user_id,))
+    for tunnel_row in db.query_all("SELECT session_id FROM gateway_tunnels WHERE user_id = ?", (user_id,)):
+        gateway.release_tunnel(int(tunnel_row["session_id"]))
     db.execute("DELETE FROM rdp_sessions WHERE user_id = ?", (user_id,))
     db.add_activity(
         user_id,

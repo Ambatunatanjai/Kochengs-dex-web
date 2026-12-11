@@ -1,0 +1,32 @@
+# FRPS Kochengsdex Public VPS Gateway (FRP v0.72.0).
+# Token dibaca dari file (bukan literal di config): /etc/frp/token (600).
+bindAddr = "0.0.0.0"
+bindPort = 7000
+
+transport.tls.force = true
+
+auth.method = "token"
+auth.tokenSource.type = "file"
+auth.tokenSource.file.path = "/etc/frp/token"
+
+# Hanya port dalam rentang gateway sesi yang boleh diklaim FRPC.
+allowPorts = [{ start = 20000, end = 20099 }]
+maxPortsPerClient = 1
+
+# Jangan bocorkan detail internal plugin ke klien.
+detailedErrorsToClient = false
+
+log.to = "console"
+log.level = "info"
+
+# Health/metrics hanya dari localhost VPS (tidak diekspos publik).
+metricsServer.addr = "127.0.0.1"
+metricsServer.port = 7501
+
+# Otorisasi per sesi: plugin memeriksa token sesi + port + masa berlaku
+# terhadap tabel gateway_tunnels pada database panel.
+[[httpPlugins]]
+name = "frps-tunnel-auth"
+addr = "127.0.0.1:9009"
+path = "/handler"
+ops = ["Login", "NewProxy"]

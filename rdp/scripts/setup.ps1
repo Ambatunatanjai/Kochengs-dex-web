@@ -39,6 +39,17 @@ if ([int]::TryParse($env:PERSISTENT_SYNC_MINUTES, [ref]$parsedSyncMin) -and $par
   $PersistentSyncMin = [Math]::Min([Math]::Max($parsedSyncMin, 1), 60)
 }
 
+# Metode koneksi sesi. Nilai selain "gateway" selalu berarti Tailscale
+# (perilaku lama), sehingga workflow/skrip lama tetap aman.
+$ConnectionMode = if ($env:CONNECTION_MODE -eq "gateway") { "gateway" } else { "tailscale" }
+$GatewayHost = [string]$env:FRP_SERVER_HOST
+$GatewayPort = 0
+[void][int]::TryParse($env:FRPC_REMOTE_PORT, [ref]$GatewayPort)
+$FrpVersion = "0.72.0"
+$FrpcZipSha256 = "5197c1b69564089cdc229fc1260a0e25db1e722b1b7db45fe1542c3c43edf9ae"
+$script:FrpcProcess = $null
+$script:FrpcReady = $false
+
 function Write-Step($message) {
   Write-Host ""
   Write-Host "==> $message" -ForegroundColor Cyan
@@ -153,6 +164,111 @@ function Sync-PersistentData {
   } catch {
     Write-Skip "persistent snapshot failed and was skipped: $($_.Exception.Message)"
   }
+}
+
+function Test-TcpConnect {
+  param([string]$HostName, [int]$Port, [int]$TimeoutMs = 5000)
+  $client = New-Object System.Net.Sockets.TcpClient
+  try {
+    $async = $client.BeginConnect($HostName, $Port, $null, $null)
+    if (-not $async.AsyncWaitHandle.WaitOne($TimeoutMs)) { return $false }
+    $client.EndConnect($async)
+    return $true
+  } catch {
+    return $false
+  } finally {
+    $client.Close()
+  }
+}
+
+function Start-FrpcTunnel {
+  # Mode gateway: FRPC pada runner ini (mesin yang sama dengan RDP)
+  # membuat tunnel keluar ke FRPS pada VPS publik. Token tidak pernah
+  # ditulis ke log/echo; konfigurasi hanya ditulis ke file lokal runner.
+  if ([string]::IsNullOrWhiteSpace($GatewayHost)) { throw "FRP_SERVER_HOST is empty for gateway mode." }
+  if ([string]::IsNullOrWhiteSpace($env:FRP_TOKEN)) { throw "FRP_TOKEN is empty for gateway mode." }
+  if ([string]::IsNullOrWhiteSpace($env:FRPC_PROXY_NAME)) { throw "FRPC_PROXY_NAME is empty for gateway mode." }
+  if ([string]::IsNullOrWhiteSpace($env:GATEWAY_TUNNEL_TOKEN)) { throw "GATEWAY_TUNNEL_TOKEN is empty for gateway mode." }
+  if ($GatewayPort -le 0) { throw "FRPC_REMOTE_PORT is not a valid port for gateway mode." }
+
+  $frpcDir = "C:\ProgramData\Kochengsdex\frpc"
+  $frpcExe = Join-Path $frpcDir "frpc.exe"
+  if (-not (Test-Path $frpcExe)) {
+    $zip = Join-Path $env:TEMP "frp_$FrpVersion`_windows_amd64.zip"
+    Invoke-WebRequest -Uri "https://github.com/fatedier/frp/releases/download/v$FrpVersion/frp_${FrpVersion}_windows_amd64.zip" `
+      -OutFile $zip -UseBasicParsing
+    $hash = (Get-FileHash -Path $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($hash -ne $FrpcZipSha256) { throw "FRP download checksum mismatch; refusing to run frpc." }
+    if (-not (Test-Path $frpcDir)) { New-Item -ItemType Directory -Path $frpcDir -Force | Out-Null }
+    $extractDir = Join-Path $env:TEMP "frp_extract_$FrpVersion"
+    if (Test-Path $extractDir) { Remove-Item -Path $extractDir -Recurse -Force }
+    Expand-Archive -Path $zip -DestinationPath $extractDir -Force
+    $downloaded = Get-ChildItem -Path $extractDir -Recurse -Filter "frpc.exe" | Select-Object -First 1
+    if (-not $downloaded) { throw "frpc.exe was not found in the downloaded FRP archive." }
+    Copy-Item -Path $downloaded.FullName -Destination $frpcExe -Force
+    Write-Ok "frpc $FrpVersion downloaded and checksum verified"
+  }
+
+  $escapeToml = {
+    param([string]$Value)
+    return ($Value -replace "\\", "\\\\") -replace '"', '\"'
+  }
+  $toml = @"
+serverAddr = "$( & $escapeToml $GatewayHost )"
+serverPort = $([int]$env:FRP_SERVER_PORT)
+auth.method = "token"
+auth.token = "$( & $escapeToml $env:FRP_TOKEN )"
+transport.tls.enable = true
+log.to = "console"
+log.level = "info"
+metadatas.tunnel_token = "$( & $escapeToml $env:GATEWAY_TUNNEL_TOKEN )"
+metadatas.tunnel_id = "$( & $escapeToml $env:FRPC_PROXY_NAME )"
+start = ["$( & $escapeToml $env:FRPC_PROXY_NAME )"]
+[[proxies]]
+name = "$( & $escapeToml $env:FRPC_PROXY_NAME )"
+type = "tcp"
+localIP = "127.0.0.1"
+localPort = $RdpPort
+remotePort = $GatewayPort
+transport.useEncryption = true
+"@
+  $tomlPath = Join-Path $frpcDir "frpc.toml"
+  [System.IO.File]::WriteAllText($tomlPath, $toml, (New-Object System.Text.UTF8Encoding($false)))
+  $logPath = Join-Path $frpcDir "frpc.log"
+  $errPath = Join-Path $frpcDir "frpc.err.log"
+  foreach ($path in @($logPath, $errPath)) {
+    if (Test-Path $path) { Remove-Item -Path $path -Force -ErrorAction SilentlyContinue }
+  }
+
+  $script:FrpcProcess = Start-Process -FilePath $frpcExe -ArgumentList "-c `"$tomlPath`"" `
+    -WorkingDirectory $frpcDir -WindowStyle Hidden -PassThru `
+    -RedirectStandardOutput $logPath -RedirectStandardError $errPath
+
+  for ($i = 0; $i -lt 24; $i++) {
+    if ($script:FrpcProcess.HasExited) {
+      $tail = ""
+      if (Test-Path $logPath) { $tail = (Get-Content $logPath -Tail 15 -ErrorAction SilentlyContinue) -join " " }
+      throw "FRPC exited during startup (exit code $($script:FrpcProcess.ExitCode)). Log tail: $tail"
+    }
+    $logText = ""
+    if (Test-Path $logPath) { $logText = Get-Content $logPath -Raw -ErrorAction SilentlyContinue }
+    if ($logText -match "start proxy success" -and (Test-TcpConnect -HostName $GatewayHost -Port $GatewayPort)) {
+      $script:FrpcReady = $true
+      Write-Ok "FRPC tunnel connected to VPS gateway port $GatewayPort"
+      return
+    }
+    Start-Sleep -Seconds 5
+  }
+  throw "FRPC tunnel did not become ready on gateway port $GatewayPort within 120 seconds."
+}
+
+function Stop-FrpcTunnel {
+  try {
+    if ($script:FrpcProcess -and -not $script:FrpcProcess.HasExited) {
+      Stop-Process -Id $script:FrpcProcess.Id -Force -ErrorAction SilentlyContinue
+    }
+  } catch { }
+  $script:FrpcProcess = $null
 }
 
 function Get-RunnerMetrics {
@@ -352,8 +468,11 @@ Write-Step "Checking the $BrandName prerequisites"
 if (-not (Test-IsAdmin)) {
   throw "The setup must run with administrator rights."
 }
-if ([string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+if ($ConnectionMode -ne "gateway" -and [string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
   throw "TS_AUTHKEY is empty. Add the Tailscale auth key to GitHub Actions Secrets."
+}
+if ($ConnectionMode -eq "gateway") {
+  Write-Skip "Public VPS Gateway mode: Tailscale is not used for this session."
 }
 
 $user = $env:RDP_USER
@@ -420,7 +539,13 @@ Set-ItemProperty -Path $rdpTcp -Name "PortNumber" -Value $RdpPort -Type DWord
 
 # Remote Desktop hanya boleh dijangkau dari alamat tailnet Tailscale
 # (100.64.0.0/10 dan fd7a:115c:a1e0::/48), bukan dari internet publik.
-$tailnetRanges = @("100.64.0.0/10", "fd7a:115c:a1e0::/48")
+# Mode gateway: hanya dari loopback runner sendiri, tempat FRPC
+# meneruskan koneksi — RDP tetap tidak terbuka langsung ke internet.
+if ($ConnectionMode -eq "gateway") {
+  $tailnetRanges = @("127.0.0.1")
+} else {
+  $tailnetRanges = @("100.64.0.0/10", "fd7a:115c:a1e0::/48")
+}
 $builtInRdpRules = Get-NetFirewallRule -DisplayGroup "Remote Desktop" -ErrorAction SilentlyContinue
 if ($builtInRdpRules) {
   $builtInRdpRules | Set-NetFirewallRule -Enabled False -ErrorAction SilentlyContinue
@@ -433,7 +558,11 @@ if (-not (Get-NetFirewallRule -DisplayName "$BrandName RDP" -ErrorAction Silentl
     -RemoteAddress $tailnetRanges -ErrorAction SilentlyContinue
 }
 Enable-NetFirewallRule -DisplayName "$BrandName RDP" -ErrorAction SilentlyContinue
-Write-Ok "firewall allows Remote Desktop only from your Tailscale network"
+if ($ConnectionMode -eq "gateway") {
+  Write-Ok "firewall allows Remote Desktop only from this runner (loopback FRPC)"
+} else {
+  Write-Ok "firewall allows Remote Desktop only from your Tailscale network"
+}
 
 Set-Service -Name TermService -StartupType Automatic
 try {
@@ -599,46 +728,54 @@ Unregister-ScheduledTask -TaskName $taskName -Confirm:$false
 }
 
 # ---------------------------------------------------------------------------
-# Tailscale
+# Connection tunnel: Tailscale (default) atau FRPC ke VPS Gateway
 # ---------------------------------------------------------------------------
-Write-Step "Joining your Tailscale network"
-
-$tailscale = "C:\Program Files\Tailscale\tailscale.exe"
-if (-not (Test-Path $tailscale)) {
-  $installer = Join-Path $env:TEMP "tailscale-setup.exe"
-  Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
-    -OutFile $installer -UseBasicParsing
-  $install = Start-Process -FilePath $installer -ArgumentList "/quiet" -Wait -PassThru
-  if ($install.ExitCode -ne 0) {
-    throw "Tailscale installer failed with exit code $($install.ExitCode)."
-  }
-}
-if (-not (Test-Path $tailscale)) {
-  throw "Tailscale was installed but tailscale.exe was not found."
-}
-
-$tailscaleService = Get-Service -Name "Tailscale" -ErrorAction SilentlyContinue
-if ($tailscaleService -and $tailscaleService.Status -ne "Running") {
-  Start-Service -Name "Tailscale" -ErrorAction SilentlyContinue
-}
-
 $hostName = if ($env:GITHUB_RUN_ID) { "kochengsdex-$env:GITHUB_RUN_ID" } else { "kochengsdex-" + (Get-Date -Format "yyyyMMddHHmmss") }
-& $tailscale up --authkey $env:TS_AUTHKEY --hostname $hostName --unattended --accept-dns=false 2>&1 | ForEach-Object { Write-Host "    $_" }
-if ($LASTEXITCODE -ne 0) {
-  throw "Tailscale could not join your network. Check that the auth key is still valid."
-}
-
 $ip = $null
-for ($i = 0; $i -lt 12; $i++) {
-  $ip = (& $tailscale ip -4 2>$null | Select-Object -First 1)
-  if ($ip) { break }
-  Start-Sleep -Seconds 5
+
+if ($ConnectionMode -eq "gateway") {
+  Write-Step "Starting FRPC tunnel"
+  Start-FrpcTunnel
+  $ip = $GatewayHost
+  Write-Ok "Gateway address: $ip port $GatewayPort"
+} else {
+  Write-Step "Joining your Tailscale network"
+
+  $tailscale = "C:\Program Files\Tailscale\tailscale.exe"
+  if (-not (Test-Path $tailscale)) {
+    $installer = Join-Path $env:TEMP "tailscale-setup.exe"
+    Invoke-WebRequest -Uri "https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe" `
+      -OutFile $installer -UseBasicParsing
+    $install = Start-Process -FilePath $installer -ArgumentList "/quiet" -Wait -PassThru
+    if ($install.ExitCode -ne 0) {
+      throw "Tailscale installer failed with exit code $($install.ExitCode)."
+    }
+  }
+  if (-not (Test-Path $tailscale)) {
+    throw "Tailscale was installed but tailscale.exe was not found."
+  }
+
+  $tailscaleService = Get-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+  if ($tailscaleService -and $tailscaleService.Status -ne "Running") {
+    Start-Service -Name "Tailscale" -ErrorAction SilentlyContinue
+  }
+
+  & $tailscale up --authkey $env:TS_AUTHKEY --hostname $hostName --unattended --accept-dns=false 2>&1 | ForEach-Object { Write-Host "    $_" }
+  if ($LASTEXITCODE -ne 0) {
+    throw "Tailscale could not join your network. Check that the auth key is still valid."
+  }
+
+  for ($i = 0; $i -lt 12; $i++) {
+    $ip = (& $tailscale ip -4 2>$null | Select-Object -First 1)
+    if ($ip) { break }
+    Start-Sleep -Seconds 5
+  }
+  if ($ip) { $ip = ([string]$ip).Trim() }
+  if ([string]::IsNullOrWhiteSpace($ip) -or $ip -notmatch "^\d{1,3}(\.\d{1,3}){3}$") {
+    throw "Tailscale did not report a usable IPv4 address."
+  }
+  Write-Ok "Tailnet address: $ip"
 }
-if ($ip) { $ip = ([string]$ip).Trim() }
-if ([string]::IsNullOrWhiteSpace($ip) -or $ip -notmatch "^\d{1,3}(\.\d{1,3}){3}$") {
-  throw "Tailscale did not report a usable IPv4 address."
-}
-Write-Ok "Tailnet address: $ip"
 
 # Restore persistent data BEFORE the session is declared ready, so the
 # desktop is already complete when the user connects.
@@ -673,16 +810,22 @@ $expires = $started.AddMinutes($minutes)
 Write-Step "Publishing connection details"
 
 $runnerMetrics = Get-RunnerMetrics
+$displayPort = if ($ConnectionMode -eq "gateway") { $GatewayPort } else { $RdpPort }
 $connection = @{
   ready      = $true
   brand      = $BrandName
   hostname   = $hostName
   ip         = $ip
   username   = $user
-  port       = $RdpPort
+  port       = $displayPort
   started_at = $started.ToString("o")
   expires_at = $expires.ToString("o")
   run_id     = $env:GITHUB_RUN_ID
+  connection_mode        = $ConnectionMode
+  gateway_host           = if ($ConnectionMode -eq "gateway") { $GatewayHost } else { $null }
+  gateway_port           = if ($ConnectionMode -eq "gateway") { $GatewayPort } else { $null }
+  gateway_tunnel_id      = if ($ConnectionMode -eq "gateway") { $env:FRPC_PROXY_NAME } else { $null }
+  frpc_ready             = [bool]$script:FrpcReady
   persistent_enabled         = [bool]$PersistentEnabled
   persistent_restored_files  = [int]$script:PersistentRestoredFiles
   persistent_restored_bytes  = [long]$script:PersistentRestoredBytes
@@ -724,13 +867,13 @@ Write-Host "   KOCHENGSDEX RDP - CONNECTION READY" -ForegroundColor White
 Write-Host $line -ForegroundColor DarkCyan
 Write-Host "   Hostname : $hostName"
 Write-Host "   IP       : $ip"
-Write-Host "   Port     : $RdpPort"
+Write-Host "   Port     : $displayPort"
 Write-Host "   Username : $user"
 Write-Host "   Password : $passwordDisplay"
 Write-Host "   Expires  : $($expires.ToString('u')) (UTC)"
 Write-Host "   Status   : Ready - Remote Desktop is listening"
 Write-Host $line -ForegroundColor DarkCyan
-Write-Host "   Connect with: mstsc /v:${ip}:$RdpPort" -ForegroundColor Gray
+Write-Host "   Connect with: mstsc /v:${ip}:$displayPort" -ForegroundColor Gray
 Write-Host ""
 
 if ($env:GITHUB_STEP_SUMMARY) {
@@ -743,13 +886,13 @@ if ($env:GITHUB_STEP_SUMMARY) {
 | --- | --- |
 | Hostname | ``$hostName`` |
 | IP address | ``$ip`` |
-| Port | ``$RdpPort`` |
+| Port | ``$displayPort`` |
 | Username | ``$user`` |
 | Password | $passwordCell |
 | Expires | $($expires.ToString("u")) UTC |
 | Status | Ready - Remote Desktop is listening |
 
-Connect with ``mstsc /v:${ip}:$RdpPort``.
+Connect with ``mstsc /v:${ip}:$displayPort``.
 "@
   $summary | Out-File -FilePath $env:GITHUB_STEP_SUMMARY -Encoding utf8 -Append
 }
@@ -774,6 +917,10 @@ while ($true) {
     $lastAliveMinute = $left
   }
   Start-Sleep -Seconds ([Math]::Min(15, [int][Math]::Max(1, $remaining.TotalSeconds)))
+  if ($ConnectionMode -eq "gateway" -and $script:FrpcProcess -and $script:FrpcProcess.HasExited) {
+    Write-Host "[Kochengsdex] FRPC exited; restarting the gateway tunnel"
+    try { Start-FrpcTunnel } catch { Write-Host "    FRPC restart failed; panel endpoint verification will fail closed" }
+  }
   $changed = $PersistentEnabled -and ((Get-PersistentFingerprint) -ne $script:PersistentFingerprint)
   $sinceSync = ((Get-Date) - $lastPersistentSync).TotalSeconds
   if (($changed -and $sinceSync -ge 45) -or ($sinceSync -ge ($PersistentSyncMin * 60))) {
@@ -787,4 +934,5 @@ while ($true) {
 # secara wajar; cancel mendadak oleh GitHub tidak menjamin langkah ini).
 Sync-PersistentData
 Update-RunnerMetrics
+Stop-FrpcTunnel
 Write-Step "Session finished. The Kochengsdex desktop is shutting down."

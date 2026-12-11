@@ -32,6 +32,26 @@
     </div>
     <form method="post" action="{{ url_for('dashboard.rdp_preferences_native') }}" data-prefs-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <fieldset class="field" id="connection-mode">
+        <span class="field-label">Metode koneksi (berlaku pada START berikutnya)</span>
+        <div class="connection-mode-options">
+          <label class="checkbox-field">
+            <input type="radio" name="connection_mode" value="tailscale" data-connection-mode-input {% if config.preferred_connection_mode != 'gateway' %}checked{% endif %}>
+            <span>
+              <strong>Tailscale <span class="badge" data-tone="ok">Recommended</span></strong>
+              <span>Koneksi privat melalui tailnet Tailscale Anda (paling aman).</span>
+            </span>
+          </label>
+          <label class="checkbox-field">
+            <input type="radio" name="connection_mode" value="gateway" data-connection-mode-input {% if config.preferred_connection_mode == 'gateway' %}checked{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>
+            <span>
+              <strong>Public VPS Gateway <span class="badge" data-tone="idle">No Tailscale</span></strong>
+              <span>Koneksi melalui IP publik VPS gateway — tanpa aplikasi Tailscale.{% if not config.gateway.configured %} Belum dikonfigurasi administrator.{% endif %}</span>
+            </span>
+          </label>
+        </div>
+        <span class="field-help" data-connection-mode-status>Mode tersimpan dipakai saat START/RESTART/auto-run berikutnya.</span>
+      </fieldset>
       <label class="field">
         <span class="field-label">Masa aktif sesi (berlaku pada START berikutnya)</span>
         <span class="duration-select-row">
@@ -78,7 +98,7 @@
 
     <div data-connection-body{% if not (session and session.connection_ready) %} hidden{% endif %}>
       <div class="connection-hero">
-        <span>Tailscale IP</span>
+        <span data-conn-ip-label>{{ 'IP VPS (Gateway)' if session and session.connection_mode == 'gateway' else 'Tailscale IP' }}</span>
         <strong data-conn-ip>{{ (session.ip or '—') if session else '—' }}</strong>
         <button class="icon-btn" type="button" data-copy-field="ip" aria-label="Salin IP">
           <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg>
@@ -86,8 +106,12 @@
       </div>
 
       <dl class="connection-grid">
+        <div><dt>Metode</dt><dd data-conn-mode>{{ (session.connection_mode_label or 'Tailscale') if session else 'Tailscale' }}</dd></div>
         <div><dt>Hostname</dt><dd data-conn-hostname>{{ (session.hostname or '—') if session else '—' }}</dd></div>
         <div><dt>Port</dt><dd><span data-conn-port>{{ session.port if session and session.port else 3389 }}</span></dd></div>
+        <div data-gateway-field{% if not (session and session.connection_mode == 'gateway') %} hidden{% endif %}><dt>IP:PORT</dt><dd class="with-action"><span data-conn-endpoint class="mono">{{ (session.gateway_public_host ~ ':' ~ session.gateway_port) if session and session.gateway_public_host and session.gateway_port else '—' }}</span><button class="icon-btn" type="button" data-copy-field="endpoint" aria-label="Salin IP dan port"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
+        <div data-gateway-field{% if not (session and session.connection_mode == 'gateway') %} hidden{% endif %}><dt>Status FRPC</dt><dd data-gw-frpc>{{ (session.gateway_status or '—') if session else '—' }}</dd></div>
+        <div data-gateway-field{% if not (session and session.connection_mode == 'gateway') %} hidden{% endif %}><dt>Status FRPS / Endpoint</dt><dd data-gw-endpoint-status>{{ ('Aktif — endpoint terverifikasi' if session and session.gateway_status == 'ready' else (session.gateway_status or '—')) if session else '—' }}</dd></div>
         <div><dt>Username</dt><dd class="with-action"><span data-conn-username>{{ (session.rdp_username or '—') if session else '—' }}</span><button class="icon-btn" type="button" data-copy-field="username" aria-label="Salin username"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
         <div><dt>Password</dt><dd class="with-action"><span data-conn-password class="mono">{{ connection_password or '••••••••••' }}</span><button class="icon-btn" type="button" data-reveal-password aria-label="Tampilkan password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7"/></svg></button><button class="icon-btn" type="button" data-copy-field="password" aria-label="Salin password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
         <div><dt>Mulai</dt><dd data-conn-started>{{ session.started_at|human_dt if session and session.started_at else '—' }}</dd></div>
@@ -165,14 +189,26 @@
       <h2>Menghubungkan ke RDP</h2>
       <button class="icon-btn" value="close" type="submit" aria-label="Tutup">✕</button>
     </div>
-    <ol class="guide-steps">
-      <li><strong>Pasang Tailscale</strong><span>Gunakan akun tailnet yang sama dengan auth key yang Anda simpan.</span></li>
-      <li><strong>Pastikan perangkat terhubung</strong><span>Jalankan <code>tailscale status</code> dan cari hostname sesi.</span></li>
-      <li><strong>Buka RDP client</strong><span>Windows: <code>mstsc /v:IP:PORT</code>. macOS: Microsoft Remote Desktop.</span></li>
-      <li><strong>Masuk</strong><span>Gunakan username dan password pada kartu koneksi. Jangan bagikan password.</span></li>
-      <li><strong>Akhiri sesi</strong><span>Tekan STOP RDP di halaman Kontrol RDP. Runner akan berhenti dan kredensial tidak lagi berlaku.</span></li>
-    </ol>
-    <p class="inline-hint">RDP tidak diekspos ke internet publik; koneksi hanya lewat tailnet.</p>
+    <div data-guide-tailscale>
+      <ol class="guide-steps">
+        <li><strong>Pasang Tailscale</strong><span>Gunakan akun tailnet yang sama dengan auth key yang Anda simpan.</span></li>
+        <li><strong>Pastikan perangkat terhubung</strong><span>Jalankan <code>tailscale status</code> dan cari hostname sesi.</span></li>
+        <li><strong>Buka RDP client</strong><span>Windows: <code>mstsc /v:IP:PORT</code>. macOS: Microsoft Remote Desktop.</span></li>
+        <li><strong>Masuk</strong><span>Gunakan username dan password pada kartu koneksi. Jangan bagikan password.</span></li>
+        <li><strong>Akhiri sesi</strong><span>Tekan STOP RDP di halaman Kontrol RDP. Runner akan berhenti dan kredensial tidak lagi berlaku.</span></li>
+      </ol>
+      <p class="inline-hint">RDP tidak diekspos ke internet publik; koneksi hanya lewat tailnet.</p>
+    </div>
+    <div data-guide-gateway hidden>
+      <ol class="guide-steps">
+        <li><strong>Tidak perlu Tailscale</strong><span>Sesi ini memakai Public VPS Gateway. Aplikasi Tailscale tidak diperlukan.</span></li>
+        <li><strong>Salin IP:PORT</strong><span>Gunakan IP VPS dan port publik unik dari kartu koneksi (format IP:PORT).</span></li>
+        <li><strong>Buka Windows App / RDP client</strong><span>Tambahkan PC dengan alamat IP:PORT tersebut.</span></li>
+        <li><strong>Masuk</strong><span>Gunakan username dan password Windows dari kartu koneksi. Jangan bagikan password.</span></li>
+        <li><strong>Akhiri sesi</strong><span>Tekan STOP RDP di halaman Kontrol RDP. Tunnel dan port publik sesi ini akan ditutup dan dilepas.</span></li>
+      </ol>
+      <p class="inline-hint">Koneksi masuk melalui gateway VPS terverifikasi panel; port ini hanya aktif selama sesi Anda berjalan.</p>
+    </div>
   </form>
 </dialog>
 

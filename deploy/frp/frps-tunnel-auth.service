@@ -1,0 +1,25 @@
+[Unit]
+Description=Kochengsdex FRPS tunnel authorization plugin
+After=network.target
+
+[Service]
+Type=simple
+User=kochengsdex
+Group=kochengsdex
+WorkingDirectory=/opt/frp/plugin
+Environment=GATEWAY_DB_PATH=/var/lib/kochengsdex/kochengsdex.sqlite3
+Environment=TUNNEL_AUTH_ADDR=127.0.0.1
+Environment=TUNNEL_AUTH_PORT=9009
+ExecStart=/usr/bin/python3 /opt/frp/plugin/tunnel_auth.py
+Restart=on-failure
+RestartSec=3
+MemoryMax=64M
+NoNewPrivileges=true
+# full (bukan strict): plugin harus dapat membuka database WAL panel
+# di /var/lib/kochengsdex. User service sama dengan user panel.
+ProtectSystem=full
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

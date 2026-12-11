@@ -26,6 +26,7 @@
     autoRevealedFor: null,
     serverOffsetMs: 0,
     selectionTouched: false,
+    modeTouched: false,
     persistentDirty: false,
     countdownTarget: null,
   };
@@ -208,6 +209,14 @@
     if (runDurationText) {
       setText("[data-run-duration]", runDurationText + (!active && config.preferred_auto_run_enabled ? " + auto-run" : ""));
       setText("[data-run-duration-summary]", current?.duration_label || config.preferred_duration_label || runDurationText);
+    }
+    const modeNow = current?.connection_mode || config.preferred_connection_mode || "tailscale";
+    setText("[data-run-mode-label]", modeNow === "gateway" ? "Public VPS Gateway" : "Tailscale");
+    if (!state.modeTouched) {
+      document.querySelectorAll("[data-run-mode-input]").forEach((input) => {
+        input.checked = input.value === modeNow;
+        input.disabled = active || (input.value === "gateway" && !data.gateway?.configured && config.gateway && !config.gateway.configured);
+      });
     }
     if (el.persistentApplyNote) {
       el.persistentApplyNote.textContent = active
@@ -550,6 +559,13 @@
     show(el.connBody, true);
     show(el.connEmpty, false);
 
+    const isGateway = data.connection_mode === "gateway";
+    setText("[data-conn-ip-label]", isGateway ? "IP VPS (Gateway)" : "Tailscale IP");
+    setText("[data-conn-mode]", data.connection_mode === "gateway" ? "Public VPS Gateway" : "Tailscale");
+    setText("[data-gw-endpoint]", data.endpoint || (data.ip && data.port ? `${data.ip}:${data.port}` : "—"));
+    document.querySelectorAll("[data-gateway-field]").forEach((node) => {
+      node.hidden = !isGateway;
+    });
     setText("[data-conn-ip]", data.ip || "—");
     setText("[data-conn-hostname]", data.hostname || "—");
     setText("[data-conn-port]", data.port || 3389);
@@ -713,14 +729,21 @@
       duration_minutes: selectedDuration(),
       auto_run_enabled: Boolean(selectedDuration() === AUTO_RUN_MINUTES && el.autoRunToggle?.checked),
       persistent_enabled: Boolean(el.persistentToggle?.checked),
+      connection_mode: document.querySelector("[data-run-mode-input]:checked")?.value || null,
     };
     const hasRunControls = el.durationOptions.length > 0;
+    const modeSummary =
+      action === "stop" || !runSelection.connection_mode
+        ? ""
+        : runSelection.connection_mode === "gateway"
+          ? " Metode: Public VPS Gateway (tanpa Tailscale)."
+          : " Metode: Tailscale (Recommended).";
     const runSummary =
       action === "stop"
         ? ""
         : !hasRunControls
-          ? " Durasi dan auto-run mengikuti pengaturan tersimpan di halaman RDP."
-          : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
+          ? ` Durasi dan auto-run mengikuti pengaturan tersimpan di halaman RDP.${modeSummary}`
+          : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.${modeSummary}` +
             (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
             (runSelection.persistent_enabled
               ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
@@ -741,11 +764,17 @@
       if (!confirmed) return;
 
       // Halaman Kontrol tidak memuat pemilih durasi: body kosong membuat
-      // backend memakai preferensi tersimpan dari halaman RDP.
+      // backend memakai preferensi tersimpan dari halaman RDP. Metode
+      // koneksi dari halaman ini selalu dikirim eksplisit bila dipilih.
       const hasRunControls = el.durationOptions.length > 0;
+      const controlBody = hasRunControls
+        ? runSelection
+        : runSelection.connection_mode
+          ? { connection_mode: runSelection.connection_mode }
+          : {};
       const data = await api(`/api/${action}`, {
         method: "POST",
-        body: action === "stop" || !hasRunControls ? {} : runSelection,
+        body: action === "stop" ? {} : controlBody,
       });
       toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
       if (action === "stop" && data.confirmed) await loadConnectionAfterStop();
@@ -948,6 +977,12 @@
       input.addEventListener("change", () => {
         state.selectionTouched = true;
         syncDurationChrome();
+      });
+    });
+    document.querySelectorAll("[data-run-mode-input]").forEach((input) => {
+      input.addEventListener("change", () => {
+        state.modeTouched = true;
+        setText("[data-run-mode-label]", input.checked && input.value === "gateway" ? "Public VPS Gateway" : "Tailscale");
       });
     });
     el.autoRunToggle?.addEventListener("change", () => {

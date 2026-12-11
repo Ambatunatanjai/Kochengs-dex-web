@@ -148,6 +148,9 @@ def control_page():
             config.get("preferred_auto_run_enabled")
             and config.get("preferred_duration_minutes") == int(current_app.config.get("AUTO_RUN_SESSION_MINUTES", 360))
         )
+    run_connection_mode = (
+        (session or {}).get("connection_mode") or config.get("preferred_connection_mode") or "tailscale"
+    )
     return render_template(
         "control.html",
         status=status,
@@ -156,6 +159,8 @@ def control_page():
         phases=status["phases"],
         run_duration_label=run_duration_label,
         run_auto_run_enabled=run_auto,
+        run_connection_mode=run_connection_mode,
+        run_connection_mode_label=rdp.gateway.mode_label(run_connection_mode),
         active_page="control",
     )
 
@@ -332,12 +337,16 @@ def settings_test_tailscale():
 
 def _selection_from_form() -> dict[str, Any] | None:
     """Pilihan RUN dari form native; None bila form tidak mengirim pilihan."""
-    if not any(key in request.form for key in ("duration_minutes", "auto_run_enabled", "persistent_enabled")):
+    if not any(
+        key in request.form for key in ("duration_minutes", "auto_run_enabled", "persistent_enabled", "connection_mode")
+    ):
         return None
     selection = {
         "duration_minutes": request.form.get("duration_minutes", ""),
         "auto_run_enabled": request.form.get("auto_run_enabled", ""),
     }
+    if "connection_mode" in request.form:
+        selection["connection_mode"] = request.form.get("connection_mode", "")
     # Persistent hanya dikirim bila memang ada kontrolnya pada form yang
     # dikirim, agar form launch native tidak mematikan penyimpanan secara
     # tak sengaja (checkbox yang tidak tercentang memang tidak terkirim).
@@ -453,6 +462,7 @@ def rdp_preferences_native():
             {
                 "duration_minutes": request.form.get("duration_minutes", ""),
                 "auto_run_enabled": request.form.get("auto_run_enabled", ""),
+                "connection_mode": request.form.get("connection_mode", ""),
             },
         )
         security.audit("rdp_preferences_saved", f"duration={prefs['duration_minutes']}")
@@ -829,6 +839,8 @@ def restart_rdp():
                 "auto_run",
                 "persistent_enabled",
                 "persistent",
+                "connection_mode",
+                "mode",
             )
         )
         else None

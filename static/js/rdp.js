@@ -113,6 +113,12 @@
         : "";
     }
     if (state.prefsTouched) return;
+    const wantedMode = config.preferred_connection_mode;
+    if (wantedMode) {
+      document.querySelectorAll("[data-connection-mode-input]").forEach((input) => {
+        input.checked = input.value === wantedMode;
+      });
+    }
     const wanted = config.preferred_duration_minutes;
     if (el.select && wanted && Array.from(el.select.options).some((o) => Number(o.value) === Number(wanted))) {
       el.select.value = String(wanted);
@@ -195,9 +201,21 @@
     }
     show(el.connBody, true);
     show(el.connEmpty, false);
+    const isGateway = data.connection_mode === "gateway";
+    setText("[data-conn-ip-label]", isGateway ? "IP VPS (Gateway)" : "Tailscale IP");
+    setText("[data-conn-mode]", data.connection_mode_label || (isGateway ? "Public VPS Gateway" : "Tailscale"));
+    document.querySelectorAll("[data-gateway-field]").forEach((node) => {
+      node.hidden = !isGateway;
+    });
+    show(document.querySelector("[data-guide-tailscale]"), !isGateway);
+    show(document.querySelector("[data-guide-gateway]"), isGateway);
     setText("[data-conn-ip]", data.ip || "—");
     setText("[data-conn-hostname]", data.hostname || "—");
     setText("[data-conn-port]", data.port || 3389);
+    setText("[data-conn-endpoint]", data.endpoint || (data.ip && data.port ? `${data.ip}:${data.port}` : "—"));
+    const gwLabel = { ready: "Aktif (terverifikasi)", allocated: "Menunggu tunnel", tunnel_starting: "FRPC membuat tunnel", verifying: "Memverifikasi endpoint", released: "Dilepas", failed: "Gagal", none: "—" }[data.gateway_status] || data.gateway_status || "—";
+    setText("[data-gw-frpc]", gwLabel);
+    setText("[data-gw-endpoint-status]", data.gateway_status === "ready" ? "Aktif — endpoint terverifikasi" : gwLabel);
     setText("[data-conn-username]", data.username || "—");
     setText("[data-conn-started]", formatDateTime(data.started_at));
     setText("[data-conn-expires]", formatDateTime(data.expires_at));
@@ -306,6 +324,7 @@
         body: {
           duration_minutes: el.select ? Number(el.select.value) : null,
           auto_run_enabled: Boolean(el.autoToggle?.checked),
+          connection_mode: document.querySelector("[data-connection-mode-input]:checked")?.value || null,
         },
       });
       state.prefsTouched = false;
@@ -410,7 +429,7 @@
   }
 
   function displayed(field) {
-    const selectors = { ip: "[data-conn-ip]", username: "[data-conn-username]", hostname: "[data-conn-hostname]", port: "[data-conn-port]" };
+    const selectors = { ip: "[data-conn-ip]", username: "[data-conn-username]", hostname: "[data-conn-hostname]", port: "[data-conn-port]", endpoint: "[data-conn-endpoint]" };
     const node = document.querySelector(selectors[field] || "");
     const text = node?.textContent?.trim() || "";
     return text && text !== "—" ? text : "";
@@ -435,8 +454,10 @@
       const data = await api("/api/connection?reveal=1");
       const lines = [
         "Kochengsdex RDP",
+        `Metode    : ${data.connection_mode === "gateway" ? "Public VPS Gateway (No Tailscale)" : "Tailscale"}`,
         `Host      : ${data.ip || "—"}`,
         `Port      : ${data.port || 3389}`,
+        ...(data.endpoint ? [`IP:PORT   : ${data.endpoint}`] : []),
         `Username  : ${data.username || "—"}`,
         `Password  : ${data.password || "(hanya saat sesi aktif)"}`,
         `Hostname  : ${data.hostname || "—"}`,

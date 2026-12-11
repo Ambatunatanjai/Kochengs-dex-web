@@ -148,7 +148,9 @@
       <span class="session-countdown" data-session-countdown>—</span>
     </div>
     <dl class="mini-grid">
-      <div><dt>IP Tailscale</dt><dd class="mono" data-conn-ip>{{ (session.ip or '—') if session else '—' }}</dd></div>
+      <div><dt data-conn-ip-label>{{ 'IP VPS (Gateway)' if session and session.connection_mode == 'gateway' else 'IP Tailscale' }}</dt><dd class="mono" data-conn-ip>{{ (session.ip or '—') if session else '—' }}</dd></div>
+      <div><dt>Metode</dt><dd data-conn-mode>{{ (session.connection_mode_label or 'Tailscale') if session else '—' }}</dd></div>
+      <div><dt>IP:PORT / Port</dt><dd class="mono" data-gw-endpoint>{{ ((session.gateway_public_host ~ ':' ~ session.gateway_port) if session and session.gateway_public_host and session.gateway_port else (session.port or '—')) if session else '—' }}</dd></div>
       <div><dt>Hostname</dt><dd data-conn-hostname>{{ (session.hostname or '—') if session else '—' }}</dd></div>
       <div><dt>Username</dt><dd data-conn-username>{{ (session.rdp_username or '—') if session else '—' }}</dd></div>
       <div><dt>Durasi sesi</dt><dd data-session-duration>{{ session.duration_label if session and session.duration_minutes else '—' }}</dd></div>

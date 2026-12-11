@@ -73,6 +73,23 @@ if (-not (Test-Path $setupPath)) {
   Assert-True (-not ($setupText -match "Write-Host[^\r\n]*TS_AUTHKEY")) "Tailscale auth key is never echoed to the log"
   Assert-True ($setupText.Contains("RDP_PASSWORD")) "setup.ps1 supports the RDP_PASSWORD secret"
   Assert-True ($setupText.Contains("generatedPassword")) "setup.ps1 can generate a one-time RDP password"
+
+  # Public VPS Gateway (FRPC) checks: mode is explicit, frpc download is
+  # checksum-pinned, tunnel readiness is verified before publishing, and
+  # gateway tokens are never echoed to the log.
+  foreach ($required in @(
+    "CONNECTION_MODE",
+    "Start-FrpcTunnel",
+    "Stop-FrpcTunnel",
+    "FrpcZipSha256",
+    "frpc_ready",
+    "gateway_tunnel_id"
+  )) {
+    Assert-True ($setupText.Contains($required)) "gateway mode keeps the '$required' step"
+  }
+  Assert-True (-not ($setupText -match "Write-Host[^\r\n]*(FRP_TOKEN|GATEWAY_TUNNEL_TOKEN)")) "gateway tokens are never echoed to the log"
+  $frpcStartIndex = $setupText.IndexOf("function Start-FrpcTunnel")
+  Assert-True ($frpcStartIndex -ge 0 -and $publishIndex -gt $frpcStartIndex) "FRPC tunnel starts before connection details are published"
 }
 
 # ---------------------------------------------------------------------------
@@ -94,6 +111,10 @@ if (-not (Test-Path $workflowPath)) {
     "secrets.RDP_USER",
     "secrets.RDP_PASSWORD",
     "secrets.SESSION_MINUTES",
+    "secrets.CONNECTION_MODE",
+    "secrets.FRP_SERVER_HOST",
+    "secrets.FRPC_REMOTE_PORT",
+    "secrets.GATEWAY_TUNNEL_TOKEN",
     "./scripts/setup.ps1"
   )) {
     Assert-True ($workflowText.Contains($required)) "workflow contains '$required'"

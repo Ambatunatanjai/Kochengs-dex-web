@@ -1,0 +1,22 @@
+[Unit]
+Description=Kochengsdex Public VPS Gateway (FRPS)
+After=network-online.target frps-tunnel-auth.service
+Wants=network-online.target frps-tunnel-auth.service
+
+[Service]
+Type=simple
+User=frp
+Group=frp
+ExecStart=/usr/local/bin/frps -c /etc/frp/frps.toml
+Restart=on-failure
+RestartSec=3
+LimitNOFILE=65535
+MemoryMax=256M
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+ReadWritePaths=/etc/frp
+
+[Install]
+WantedBy=multi-user.target

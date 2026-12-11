@@ -101,7 +101,16 @@
     </div>
 
     <label class="field">
-      <span class="field-label">Auth key <em>{{ 'sudah tersimpan — kosongkan untuk mempertahankan' if config.credentials.tailscale_saved else 'wajib' }}</em></span>
+      <span class="field-label">Metode koneksi default <em>Tailscale = Recommended</em></span>
+      <select name="connection_mode" data-connection-mode-select>
+        <option value="tailscale" {% if config.preferred_connection_mode != 'gateway' %}selected{% endif %}>Tailscale — koneksi privat (Recommended)</option>
+        <option value="gateway" {% if config.preferred_connection_mode == 'gateway' %}selected{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>Public VPS Gateway — tanpa Tailscale{% if not config.gateway.configured %} (belum dikonfigurasi administrator){% endif %}</option>
+      </select>
+      <span class="field-help">Metode ini menjadi pilihan awal START. Dapat juga diubah di halaman RDP/Kontrol RDP sebelum START.</span>
+    </label>
+
+    <label class="field">
+      <span class="field-label">Auth key <em>{{ 'sudah tersimpan — kosongkan untuk mempertahankan' if config.credentials.tailscale_saved else 'wajib untuk mode Tailscale' }}</em></span>
       <input type="password" name="tailscale_auth_key" data-tailscale-key
              placeholder="tskey-auth-…" autocomplete="new-password" spellcheck="false">
       <span class="field-help">

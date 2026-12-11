@@ -13,8 +13,32 @@ konfigurasi Tailscale, lalu panel secara otomatis:
 6. menampilkan IP Tailscale, port, username, password, hostname, waktu mulai,
    dan waktu kedaluwarsa.
 
-Tidak ada port RDP yang dibuka ke internet publik. Desktop hanya dapat dijangkau
-melalui tailnet Tailscale pengguna.
+Tidak ada port RDP yang dibuka ke internet publik pada mode default.
+Desktop hanya dapat dijangkau melalui tailnet Tailscale pengguna.
+
+### Dual mode: Tailscale (default) + Public VPS Gateway
+
+Pengguna dapat memilih metode koneksi per sesi di halaman RDP/Kontrol RDP
+(tersimpan sebagai preferensi; Tailscale selalu default pengguna baru/lama):
+
+1. **Tailscale (Recommended)** — perilaku lama persis: runner bergabung ke
+   tailnet pengguna, RDP hanya dari rentang tailnet, tanpa port publik.
+2. **Public VPS Gateway (No Tailscale)** — runner menjalankan FRPC yang
+   membuat tunnel keluar ke FRPS pada VPS publik panel. Setiap sesi
+   mendapat satu port publik unik dari rentang `GATEWAY_PORT_MIN`–`MAX`
+   (default 20000–20099) dan pengguna cukup menghubungkan Windows App ke
+   `IP_VPS:port` dengan username/password Windows sesi. Auth key Tailscale
+   tidak wajib pada mode ini.
+
+Keamanan gateway: FRPC→FRPS memakai TLS paksa FRP dan token VPS; di atas
+itu plugin `frps-tunnel-auth` (deploy/frp/) memeriksa token sesi acak per
+sesi, nama proxy, port alokasi, dan masa berlaku terhadap tabel
+`gateway_tunnels` sebelum proxy diikat FRPS — token VPS bersama saja tidak
+dapat mengklaim port sesi lain. Panel hanya menyatakan Ready setelah
+identitas tunnel dari runner cocok dengan alokasi panel **dan** probe TCP
+panel ke endpoint publik sesi berhasil. Instalasi VPS (FRPS v0.72.0,
+systemd, plugin, UFW, dan aturan Azure NSG yang wajib dibuka manual di
+Azure Portal) didokumentasikan di `deploy/frp/README.md`.
 
 > **Status**: aplikasi Flask + Jinja2 + HTML/CSS/JavaScript murni. Tidak ada
 > React/Next/Vue/Node di frontend. Database awal SQLite dan seluruh akses data

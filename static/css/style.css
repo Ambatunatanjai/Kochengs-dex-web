@@ -1462,6 +1462,7 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .resource-bar > span { display: block; height: 100%; width: 0%; background: linear-gradient(90deg, var(--accent), var(--accent-2)); transition: width 0.6s ease; }
 .resource-source { margin: 4px 0 20px; }
 .summary-grid { margin-bottom: 0; }
+.connection-mode-options { display: grid; gap: 10px; }
 .duration-select-row { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
 .duration-select-row select { min-width: 200px; }
 .duration-selected-badge { color: var(--accent); font-size: 0.88rem; }

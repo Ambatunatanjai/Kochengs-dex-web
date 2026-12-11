@@ -44,6 +44,14 @@
     setText("[data-status-label]", session ? session.status_label : "Belum ada sesi");
     setText("[data-session-status]", session ? session.status_label : "Belum ada sesi");
     setText("[data-conn-ip]", session?.ip || "—");
+    setText("[data-conn-ip-label]", session?.connection_mode === "gateway" ? "IP VPS (Gateway)" : "IP Tailscale");
+    setText("[data-conn-mode]", session?.connection_mode_label || (session?.connection_mode === "gateway" ? "Public VPS Gateway" : session ? "Tailscale" : "—"));
+    setText(
+      "[data-gw-endpoint]",
+      session?.connection_mode === "gateway" && session?.gateway_public_host && session?.gateway_port
+        ? `${session.gateway_public_host}:${session.gateway_port}`
+        : session?.port || "—"
+    );
     setText("[data-conn-hostname]", session?.hostname || "—");
     setText("[data-conn-username]", session?.rdp_username || "—");
     setText("[data-session-duration]", session?.duration_label || "—");

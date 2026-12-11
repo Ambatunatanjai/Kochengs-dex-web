@@ -162,12 +162,36 @@ class Config:
     RDP_PORT = 3389
     CONNECTION_FILE = "connection.json"
     MARKER_FILE = ".kochengsdex.json"
+    # --- Dual mode: Tailscale (default) + Public VPS Gateway (FRP) ----------
+    # Mode gateway memakai FRPS yang terpasang pada VPS publik yang sama
+    # dengan panel (lihat deploy/frp/). Runner menjalankan FRPC yang
+    # meneruskan port publik unik per sesi ke RDP lokal runner (3389).
+    # GATEWAY_PUBLIC_HOST dan FRP_TOKEN kosong = mode gateway belum
+    # dikonfigurasi administrator dan pilihan gateway ditolak backend.
+    # Token bersama FRPS hanya untuk login FRPC->FRPS; otorisasi per sesi
+    # (port + token sesi + masa berlaku) diperiksa plugin frps-tunnel-auth
+    # terhadap tabel gateway_tunnels, jadi token bersama saja tidak cukup
+    # untuk mengklaim port sesi lain.
+    GATEWAY_PUBLIC_HOST = os.getenv("GATEWAY_PUBLIC_HOST", "").strip()
+    GATEWAY_BIND_PORT = env_int("GATEWAY_BIND_PORT", 7000)
+    GATEWAY_PORT_MIN = env_int("GATEWAY_PORT_MIN", 20000)
+    GATEWAY_PORT_MAX = env_int("GATEWAY_PORT_MAX", 20099)
+    FRP_TOKEN = os.getenv("FRP_TOKEN", "")
+    FRP_VERSION = os.getenv("FRP_VERSION", "0.72.0").strip() or "0.72.0"
+    # Verifikasi endpoint dari sisi panel sebelum status Ready (probe TCP
+    # ke port publik sesi). Panel produksi berjalan pada VPS gateway itu
+    # sendiri sehingga probe host default loopback; set GATEWAY_PROBE_HOST
+    # ke IP publik bila panel tidak sehost dengan FRPS.
+    GATEWAY_VERIFY_ENABLED = env_bool("GATEWAY_VERIFY_ENABLED", True)
+    GATEWAY_PROBE_HOST = os.getenv("GATEWAY_PROBE_HOST", "127.0.0.1").strip() or "127.0.0.1"
+    GATEWAY_PROBE_TIMEOUT_SECONDS = env_int("GATEWAY_PROBE_TIMEOUT_SECONDS", 3)
+
     RDP_REPO_DESCRIPTION = "Kochengsdex RDP session yang dikelola otomatis oleh Web Control Panel."
     # Versi template yang diunggah ke repository pengguna. Repository dengan
     # marker versi lebih lama otomatis diunggah ulang pada START/sync
     # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
-    RDP_TEMPLATE_VERSION = 2
+    RDP_TEMPLATE_VERSION = 3
 
     # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
     # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya
