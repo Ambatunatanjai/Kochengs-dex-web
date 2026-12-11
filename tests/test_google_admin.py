@@ -528,6 +528,7 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
             "GITHUB_CLIENT_ID": "test-client",
             "GITHUB_CLIENT_SECRET": "test-secret",
             "SESSION_COOKIE_SECURE": False,
+            "AUTO_RUN_SCHEDULER_ENABLED": False,
         },
     )
     with app.app_context():
@@ -538,4 +539,8 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
         assert row["status"] == "active"
         assert row["google_sub"] is None
         versions = [r["version"] for r in db.query_all("SELECT version FROM schema_migrations ORDER BY version")]
-        assert versions == ["0001_initial", "0002_google_admin"]
+        assert versions == [
+            "0001_initial",
+            "0002_google_admin",
+            "0003_rdp_duration_autorun_persistent",
+        ]

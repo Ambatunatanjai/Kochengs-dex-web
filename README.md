@@ -32,6 +32,24 @@ melalui tailnet Tailscale pengguna.
 - Monitoring log GitHub Actions dengan penyaringan kredensial.
 - Tombol START / STOP / RESTART. STOP baru dinyatakan berhasil setelah GitHub
   mengonfirmasi workflow berhenti.
+- Pilihan masa aktif sesi sebelum RUN: 10 menit, 20 menit, 1–6 jam (preset
+  divalidasi backend). Countdown dihitung dari `started_at`/`expires_at`
+  versi server yang tersimpan di database — tidak reset saat halaman
+  dimuat ulang — dan sesi dihentikan otomatis saat habis oleh scheduler
+  backend.
+- Auto-run khusus durasi 6 jam: scheduler backend menjalankan kembali RDP
+  setelah sesi sebelumnya terkonfirmasi berhenti (tidak bergantung browser,
+  pulih setelah aplikasi restart, retry terbatas, berhenti bila akun
+  dibanned atau batas rantai restart tercapai). STOP manual mematikan
+  auto-run sesi tersebut.
+- **Simpan Data RDP** (persistent storage): data kerja di
+  `C:\KochengsdexData`, Desktop, dan Documents disimpan ke folder
+  `persistent-data/` pada repository GitHub milik pengguna sendiri —
+  di-restore sebelum sesi siap dan di-snapshot berkala selama sesi berjalan,
+  sehingga tetap tersedia pada sesi/IP Tailscale berikutnya. Toggle
+  aktif/nonaktif tidak menghapus data lama; tombol **Reset Data RDP**
+  menghapusnya permanen setelah konfirmasi (hanya milik pengguna yang
+  bersangkutan, dan hanya saat tidak ada sesi aktif).
 - Tombol salin IP/username/password dan panduan koneksi RDP.
 - Satu sesi aktif per pengguna, dijaga oleh partial unique index di database.
 - Template proyek RDP dapat disinkronkan ulang tanpa menimpa `connection.json`
@@ -180,9 +198,12 @@ Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
 | POST | `/api/config/delete` | hapus konfigurasi (opsional repository) |
 | POST | `/api/validate/github` | uji token GitHub |
 | POST | `/api/validate/tailscale` | uji format auth key |
-| POST | `/api/start` | provisioning + dispatch workflow |
-| POST | `/api/stop` | batalkan workflow dan tunggu konfirmasi |
-| POST | `/api/restart` | stop terkonfirmasi lalu start baru |
+| POST | `/api/start` | provisioning + dispatch workflow; body opsional `{duration_minutes, auto_run_enabled, persistent_enabled}` (durasi wajib preset, auto-run hanya 360) |
+| POST | `/api/stop` | batalkan workflow, tunggu konfirmasi, matikan auto-run sesi |
+| POST | `/api/restart` | stop terkonfirmasi lalu start baru (pilihan sesi sebelumnya dipertahankan bila body kosong) |
+| POST | `/api/auto-run` | aktif/nonaktifkan auto-run sesi terakhir (hanya sesi 6 jam) |
+| GET/POST | `/api/persistent` | status / aktif-nonaktifkan persistent storage (?refresh=1 hitung ulang ukuran dari repository) |
+| POST | `/api/persistent/reset` | hapus permanen persistent data milik pengguna (body `{confirm: true}`) |
 | POST | `/api/repository/sync` | unggah ulang file proyek |
 | POST | `/api/auth/revoke-sessions` | logout semua sesi login lain |
 
@@ -226,6 +247,16 @@ diketahui.
 - Provisioning berjalan di background thread. Jika proses web dimatikan saat
   provisioning, sesi yang tertinggal akan ditandai gagal setelah 20 menit.
 - Panel tidak menyimpan atau menampilkan password setelah sesi tidak aktif.
+- Persistent storage memakai repository GitHub pengguna sebagai media simpan
+  (runner GitHub-hosted tidak memiliki disk persisten). Snapshot dilakukan
+  berkala (default tiap 5 menit) dan sekali lagi saat loop sesi berakhir
+  wajar; penghentian mendadak (cancel/timeout job) dapat membatalkan snapshot
+  terakhir, sehingga perubahan setelah snapshot berkala terakhir dapat hilang.
+  Batas default 100 MB per pengguna (file >25 MB dilewati). Repository publik
+  berarti data tersebut ikut terbaca publik — gunakan repository privat.
+- Durasi 6 jam dibatasi timeout job GitHub (360 menit sejak job mulai),
+  termasuk waktu setup runner; masa aktif penuh dihitung sejak RDP siap
+  dengan batas keras tersebut.
 
 ## Lisensi dan atribusi
 

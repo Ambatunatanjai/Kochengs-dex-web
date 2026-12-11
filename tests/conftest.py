@@ -33,6 +33,7 @@ class FakeGitHub:
         self.log_text: str | None = None
         self.next_run_id = 1000
         self.cancel_effective = True
+        self.deleted_files: list[tuple[str, str]] = []
 
     def seed_repo(self, full_name: str, private: bool = True, files: dict[str, str] | None = None) -> None:
         self.repos[full_name] = {
@@ -173,6 +174,19 @@ class FakeGitHub:
                 run["updated_at"] = now_iso()
         return None
 
+    def get_tree_recursive(self, full_name: str, ref: str = "HEAD"):
+        if full_name not in self.repos:
+            raise GitHubError("Not Found", status=404)
+        entries = [
+            {"path": path, "type": "blob", "size": len(content), "sha": f"sha-{path}"}
+            for path, content in sorted(self.files.get(full_name, {}).items())
+        ]
+        return entries, False
+
+    def delete_file(self, full_name: str, path: str, sha: str, message: str):
+        self.deleted_files.append((full_name, path))
+        self.files.get(full_name, {}).pop(path, None)
+
     def download_run_logs(self, full_name: str, run_id: int):
         if self.log_text is None:
             raise GitHubError("Log workflow belum tersedia. Coba lagi saat proses berjalan.", status=404)
@@ -236,6 +250,11 @@ def app(tmp_path):
         "RUN_DISCOVERY_DELAY": 0,
         "STATUS_REFRESH_SECONDS": 0,
         "LOG_CACHE_SECONDS": 0,
+        # Scheduler sungguhan tidak boleh berjalan di proses tes; tick-nya
+        # dipanggil eksplisit oleh tes auto-run.
+        "AUTO_RUN_SCHEDULER_ENABLED": False,
+        "AUTO_RUN_STOP_POLL_SECONDS": 0,
+        "AUTO_RUN_STOP_TIMEOUT_SECONDS": 5,
     }
     application = create_app(Config, overrides)
     yield application

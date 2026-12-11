@@ -487,6 +487,24 @@ class GitHubClient:
             expected=(202, 204, 200, 409),
         )
 
+    def delete_file(self, full_name: str, path: str, sha: str, message: str) -> None:
+        """Hapus satu file lewat Contents API (dipakai reset persistent data)."""
+        self._json(
+            "DELETE",
+            f"/repos/{full_name}/contents/{path}",
+            json={"message": message[:200], "sha": sha},
+            expected=(200, 204),
+        )
+
+    def get_tree_recursive(self, full_name: str, ref: str = "HEAD") -> tuple[list[dict[str, Any]], bool]:
+        """Daftar seluruh tree repository (rekursif) + flag truncated GitHub."""
+        data = self._json(
+            "GET",
+            f"/repos/{full_name}/git/trees/{ref}",
+            params={"recursive": "1"},
+        )
+        return list((data or {}).get("tree", [])), bool((data or {}).get("truncated"))
+
     def download_run_logs(self, full_name: str, run_id: int) -> bytes:
         try:
             response = self._request(

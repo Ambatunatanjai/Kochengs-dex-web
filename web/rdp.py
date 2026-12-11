@@ -8,6 +8,7 @@ import re
 import sqlite3
 import threading
 import time
+import uuid
 import zipfile
 from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
@@ -44,6 +45,80 @@ SENSITIVE_PATTERNS = (
 ACTIVE_RUN_STATUSES = {"queued", "requested", "pending", "in_progress", "waiting"}
 FINISHED_STATUSES = {"completed"}
 PROVISIONING_STATUS = "provisioning"
+
+# Preset durasi sesi yang dipilih sebelum RUN. Nilai dari klien SELALU
+# divalidasi ulang terhadap daftar ini di backend (validate_start_selection);
+# durasi yang terpilih disimpan pada baris sesi bersama started_at/expires_at
+# versi server, sehingga tidak bergantung pada jam browser dan tidak reset
+# saat halaman dimuat ulang.
+ALLOWED_SESSION_MINUTES = (10, 20, 60, 120, 180, 240, 300, 360)
+AUTO_RUN_DURATION_MINUTES = 360
+EXPIRED_STATUS = "expired"
+# Status auto-run pada baris sesi:
+#   disabled   - auto-run mati untuk sesi ini
+#   armed      - aktif, menunggu sesi kedaluwarsa
+#   pending    - sesi sudah kedaluwarsa, restart dijadwalkan (auto_run_next_at)
+#   restarting - satu worker sedang mengklaim proses restart (lock atomik DB)
+#   failed     - restart gagal permanen (batas retry / batas rantai / akun)
+#   completed  - rantai diserahkan ke sesi baru
+AUTO_RUN_STATES = {"disabled", "armed", "pending", "restarting", "failed", "completed"}
+
+
+def _col(row, name: str, default=None):
+    """Ambil kolom dari sqlite3.Row secara aman (kolom migrasi baru)."""
+    if row is None:
+        return default
+    try:
+        keys = row.keys()
+    except Exception:
+        return default
+    return row[name] if name in keys else default
+
+
+def _cfg(name: str, default):
+    try:
+        return current_app.config.get(name, default)
+    except Exception:
+        return default
+
+
+def duration_label(minutes: int | None) -> str:
+    if not minutes:
+        return "—"
+    minutes = int(minutes)
+    if minutes % 60 == 0:
+        hours = minutes // 60
+        return f"{hours} jam"
+    return f"{minutes} menit"
+
+
+def allowed_durations_payload() -> list[dict[str, Any]]:
+    allowed = _cfg("ALLOWED_SESSION_MINUTES", ALLOWED_SESSION_MINUTES) or ALLOWED_SESSION_MINUTES
+    return [{"minutes": int(m), "label": duration_label(int(m))} for m in allowed]
+
+
+def default_duration_minutes(user_id: int) -> int:
+    """Preset awal untuk pemilih durasi dashboard.
+
+    Memakai durasi dari Settings bila termasuk preset; nilai lama di luar
+    preset (mis. 350) dibulatkan ke preset terdekat yang lebih besar agar
+    perilaku sesi tidak menyusut diam-diam.
+    """
+    allowed = [int(m) for m in (_cfg("ALLOWED_SESSION_MINUTES", ALLOWED_SESSION_MINUTES) or ALLOWED_SESSION_MINUTES)]
+    config = get_config(user_id)
+    configured = int(_col(config, "session_minutes", 0) or 0)
+    if configured in allowed:
+        return configured
+    for candidate in sorted(allowed):
+        if candidate >= configured:
+            return candidate
+    return allowed[-1] if allowed else AUTO_RUN_DURATION_MINUTES
+
+
+class _AutoRunFatal(RuntimeError):
+    """Kegagalan auto-run yang tidak boleh di-retry (banned, batas rantai)."""
+
+
 PHASE_ORDER = [
     "validating",
     "preparing_repository",
@@ -506,6 +581,12 @@ def public_config(user_id: int) -> dict[str, Any]:
             "session_minutes": None,
             "password_generated": False,
             "credentials": creds,
+            "persistent_enabled": False,
+            "persistent_storage_id": None,
+            "persistent_updated_at": None,
+            "persistent_last_sync_at": None,
+            "persistent_file_count": None,
+            "persistent_size_bytes": None,
         }
     owner = row["repo_owner"]
     return {
@@ -522,7 +603,248 @@ def public_config(user_id: int) -> dict[str, Any]:
         "session_minutes": row["session_minutes"],
         "password_generated": bool(row["password_generated"]),
         "credentials": creds,
+        "persistent_enabled": bool(_col(row, "persistent_enabled", 0)),
+        "persistent_storage_id": _col(row, "persistent_storage_id"),
+        "persistent_updated_at": _col(row, "persistent_updated_at"),
+        "persistent_last_sync_at": _col(row, "persistent_last_sync_at"),
+        "persistent_file_count": _col(row, "persistent_file_count"),
+        "persistent_size_bytes": _col(row, "persistent_size_bytes"),
     }
+
+
+# ---------------------------------------------------------------------------
+# Pilihan RUN: durasi sesi, auto-run, persistent storage
+# ---------------------------------------------------------------------------
+def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[str, Any]:
+    """Validasi pilihan sebelum RUN secara ketat di backend.
+
+    - ``duration_minutes`` bila dikirim klien WAJIB termasuk preset
+      ALLOWED_SESSION_MINUTES; nilai lain ditolak (bukan diam-diam diubah),
+      agar manipulasi request tidak dapat memperpanjang sesi.
+    - Bila tidak dikirim (jalur lama/form native tanpa pilihan), dipakai
+      durasi dari konfigurasi tersimpan yang sudah tervalidasi saat simpan.
+    - ``auto_run_enabled`` hanya dipertahankan untuk durasi 6 jam; untuk
+      durasi lain dipaksa nonaktif di server apa pun isi request klien.
+    - ``persistent_enabled`` bila dikirim dipakai apa adanya (divalidasi
+      sebagai boolean); bila tidak dikirim mengikuti preferensi tersimpan.
+    """
+    data = data if isinstance(data, dict) else {}
+    config = get_config(user_id)
+    allowed = [int(m) for m in (_cfg("ALLOWED_SESSION_MINUTES", ALLOWED_SESSION_MINUTES) or ALLOWED_SESSION_MINUTES)]
+
+    raw_duration = data.get("duration_minutes", data.get("session_minutes"))
+    if raw_duration is None or raw_duration == "":
+        configured = int(_col(config, "session_minutes", 0) or 0)
+        if not configured:
+            raise ConfigError("Pilih durasi sesi terlebih dahulu.")
+        if configured < int(_cfg("MIN_SESSION_MINUTES", 5)) or configured > int(_cfg("RDP_JOB_TIMEOUT_MINUTES", 360)):
+            raise ConfigError("Durasi sesi pada konfigurasi tidak valid. Simpan ulang konfigurasi di Settings.")
+        duration = configured
+    else:
+        if isinstance(raw_duration, bool):
+            raise ConfigError("Durasi sesi tidak valid.")
+        try:
+            # int("60.5") gagal di sini; float 60.0 dari JSON diterima bila bulat.
+            duration = int(raw_duration)
+            if isinstance(raw_duration, float) and raw_duration != duration:
+                raise ValueError("not integral")
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("Durasi sesi harus berupa angka.") from exc
+        if duration not in allowed:
+            choices = ", ".join(duration_label(m) for m in allowed)
+            raise ConfigError(f"Durasi sesi tidak valid. Pilihan yang tersedia: {choices}.")
+
+    auto_run_raw = data.get("auto_run_enabled", data.get("auto_run", False))
+    auto_run = _truthy(auto_run_raw) and duration == int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES))
+
+    if "persistent_enabled" in data or "persistent" in data:
+        persistent = _truthy(data.get("persistent_enabled", data.get("persistent")))
+    else:
+        persistent = bool(_col(config, "persistent_enabled", 0))
+
+    return {
+        "duration_minutes": duration,
+        "auto_run_enabled": auto_run,
+        "persistent_enabled": persistent,
+    }
+
+
+def persistent_payload(user_id: int) -> dict[str, Any]:
+    """Status persistent storage milik pengguna (dari DB, tanpa panggilan API)."""
+    config = get_config(user_id)
+    base = {
+        "enabled": False,
+        "storage_id": None,
+        "has_storage": False,
+        "updated_at": None,
+        "last_sync_at": None,
+        "file_count": None,
+        "size_bytes": None,
+        "size_truncated": False,
+        "max_mb": int(_cfg("PERSISTENT_MAX_MB", 100) or 100),
+        "directory": str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data"),
+    }
+    if config is None:
+        return base
+    storage_id = _col(config, "persistent_storage_id")
+    base.update(
+        {
+            "enabled": bool(_col(config, "persistent_enabled", 0)),
+            "storage_id": storage_id,
+            "has_storage": bool(storage_id),
+            "updated_at": _col(config, "persistent_updated_at"),
+            "last_sync_at": _col(config, "persistent_last_sync_at"),
+            "file_count": _col(config, "persistent_file_count"),
+            "size_bytes": _col(config, "persistent_size_bytes"),
+        }
+    )
+    return base
+
+
+def set_persistent_enabled(user_id: int, enabled: bool) -> dict[str, Any]:
+    """Aktifkan/nonaktifkan persistent storage untuk sesi berikutnya.
+
+    Menonaktifkan TIDAK menghapus data lama: file di persistent-data/ pada
+    repository pengguna dibiarkan utuh dan hanya tidak dipakai/diperbarui
+    selama nonaktif. Mengaktifkan pertama kali membuat storage_id stabil
+    milik pengguna (tidak bergantung alamat IP sesi).
+    """
+    config = get_config(user_id)
+    if config is None:
+        raise ConfigError("Konfigurasi RDP belum dibuat. Simpan konfigurasi terlebih dahulu di Settings.")
+    storage_id = _col(config, "persistent_storage_id")
+    if enabled and not storage_id:
+        storage_id = uuid.uuid4().hex
+    db.execute(
+        "UPDATE rdp_configs SET persistent_enabled = ?, persistent_storage_id = ?, "
+        "persistent_updated_at = ? WHERE user_id = ?",
+        (1 if enabled else 0, storage_id, db.iso(), user_id),
+    )
+    security_audit(user_id, "persistent_storage_toggled", f"enabled={bool(enabled)}")
+    return persistent_payload(user_id)
+
+
+def _persistent_entries(client: GitHubClient, full_name: str) -> tuple[list[dict[str, Any]], bool]:
+    """Entri blob di bawah folder persistent-data/ pada repository pengguna."""
+    prefix = str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data").strip("/") + "/"
+    try:
+        entries, truncated = client.get_tree_recursive(full_name)
+    except GitHubError as exc:
+        if exc.status == 404:
+            return [], False
+        raise
+    blobs = [
+        entry for entry in entries if entry.get("type") == "blob" and str(entry.get("path", "")).startswith(prefix)
+    ]
+    return blobs, truncated
+
+
+def refresh_persistent_size(user_id: int) -> dict[str, Any]:
+    """Hitung ulang ukuran persistent data dari repository dan cache di DB."""
+    config = get_config(user_id)
+    if config is None:
+        raise ConfigError("Konfigurasi RDP belum dibuat. Simpan konfigurasi terlebih dahulu di Settings.")
+    full_name = f"{config['repo_owner']}/{config['repo_name']}"
+    client = client_for_user(user_id)
+    blobs, truncated = _persistent_entries(client, full_name)
+    total = 0
+    for entry in blobs:
+        try:
+            total += int(entry.get("size") or 0)
+        except (TypeError, ValueError):
+            continue
+    db.execute(
+        "UPDATE rdp_configs SET persistent_file_count = ?, persistent_size_bytes = ?, "
+        "persistent_updated_at = COALESCE(persistent_updated_at, ?) WHERE user_id = ?",
+        (len(blobs), total, db.iso(), user_id),
+    )
+    payload = persistent_payload(user_id)
+    payload["size_truncated"] = truncated
+    return payload
+
+
+def reset_persistent_data(user_id: int) -> dict[str, Any]:
+    """Hapus SELURUH persistent data milik pengguna dari repository-nya.
+
+    Hanya repository milik pengguna ini yang disentuh. Ditolak bila ada sesi
+    aktif (runner yang sedang berjalan dapat menulis snapshot baru dan
+    mengembalikan data yang baru saja dihapus). Setelah terhapus terverifikasi,
+    storage_id dirotasi dan cache ukuran dikosongkan. Preferensi aktif/nonaktif
+    tidak berubah.
+    """
+    config = get_config(user_id)
+    if config is None:
+        raise ConfigError("Konfigurasi RDP belum dibuat.")
+    if _active_session_for(user_id):
+        raise ActiveSessionError("Hentikan sesi RDP aktif terlebih dahulu sebelum mereset data RDP.")
+    full_name = f"{config['repo_owner']}/{config['repo_name']}"
+    client = client_for_user(user_id)
+    blobs, _truncated = _persistent_entries(client, full_name)
+    deleted = 0
+    for entry in blobs:
+        path = str(entry.get("path", ""))
+        sha = str(entry.get("sha", ""))
+        if not path or not sha:
+            continue
+        client.delete_file(full_name, path, sha, "Kochengsdex: reset persistent RDP data")
+        deleted += 1
+    remaining, _ = _persistent_entries(client, full_name)
+    if remaining:
+        raise ConfigError(
+            f"Reset belum lengkap: {len(remaining)} file masih tersisa di repository. "
+            "Coba lagi beberapa saat, lalu periksa repository Anda."
+        )
+    now = db.iso()
+    db.execute(
+        "UPDATE rdp_configs SET persistent_storage_id = ?, persistent_file_count = 0, "
+        "persistent_size_bytes = 0, persistent_last_sync_at = NULL, persistent_updated_at = ? "
+        "WHERE user_id = ?",
+        (uuid.uuid4().hex, now, user_id),
+    )
+    db.add_activity(user_id, f"Data RDP tersimpan direset ({deleted} file dihapus permanen).", "warning", "persistent")
+    security_audit(user_id, "persistent_storage_reset", f"deleted_files={deleted}")
+    _oplog("RDP_PERSISTENT_RESET", user_id, deleted_files=deleted)
+    return {"deleted_files": deleted, "persistent": persistent_payload(user_id)}
+
+
+def set_auto_run(user_id: int, enabled: bool) -> dict[str, Any]:
+    """Aktifkan/nonaktifkan auto-run pada sesi terakhir milik pengguna."""
+    row = latest_session_row(user_id)
+    if row is None:
+        raise ConfigError("Belum ada sesi RDP. Auto-run dipilih bersama durasi 6 jam saat START.")
+    duration = _col(row, "duration_minutes")
+    auto_duration = int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES))
+    if duration is None:
+        # Sesi lama: turunkan dari jendela waktu tersimpan.
+        started = db.parse_iso(row["started_at"])
+        expires = db.parse_iso(row["expires_at"])
+        duration = int((expires - started).total_seconds() // 60) if started and expires else None
+    if enabled and duration != auto_duration:
+        raise ConfigError("Auto-run hanya tersedia untuk masa aktif 6 jam.")
+    now = db.utcnow()
+    expires = db.parse_iso(row["expires_at"])
+    if not enabled:
+        db.execute(
+            "UPDATE rdp_sessions SET auto_run_enabled = 0, auto_run_state = 'disabled', "
+            "auto_run_next_at = NULL WHERE id = ?",
+            (row["id"],),
+        )
+    else:
+        state = "armed"
+        next_at = None
+        if row["status"] == EXPIRED_STATUS or (
+            row["status"] == "completed" and expires and expires <= now and not row["cancel_requested"]
+        ):
+            state = "pending"
+            next_at = db.iso(now)
+        db.execute(
+            "UPDATE rdp_sessions SET auto_run_enabled = 1, auto_run_state = ?, auto_run_next_at = ?, "
+            "auto_run_attempts = 0, auto_run_last_error = NULL WHERE id = ?",
+            (state, next_at, row["id"]),
+        )
+    security_audit(user_id, "auto_run_toggled", f"enabled={bool(enabled)} session={row['id']}")
+    fresh = latest_session_row(user_id)
+    return public_session(fresh)
 
 
 # ---------------------------------------------------------------------------
@@ -768,6 +1090,12 @@ def _provision(app, user_id: int, session_id: int) -> None:
             raise ConfigError("Tailscale auth key belum disimpan.")
         tailscale_key = decrypt_text(tailscale_row["ciphertext"])
         password = decrypt_text(config["password_ciphertext"])
+        session_row = db.query_one("SELECT * FROM rdp_sessions WHERE id = ?", (session_id,))
+        # Durasi & persistent adalah snapshot pilihan saat RUN (sudah
+        # divalidasi backend), bukan nilai konfigurasi yang mungkin berubah
+        # di tengah provisioning.
+        run_duration = int(_col(session_row, "duration_minutes", 0) or config["session_minutes"])
+        run_persistent = bool(_col(session_row, "persistent_enabled", _col(config, "persistent_enabled", 0)))
 
         _set_progress(session_id, "preparing_repository", "Menyiapkan repository GitHub")
 
@@ -797,7 +1125,18 @@ def _provision(app, user_id: int, session_id: int) -> None:
         client.set_secret(full_name, "TS_AUTHKEY", tailscale_key)
         client.set_secret(full_name, "RDP_USER", config["rdp_username"])
         client.set_secret(full_name, "RDP_PASSWORD", password)
-        client.set_secret(full_name, "SESSION_MINUTES", str(config["session_minutes"]))
+        client.set_secret(full_name, "SESSION_MINUTES", str(run_duration))
+        client.set_secret(full_name, "PERSISTENT_ENABLED", "1" if run_persistent else "0")
+        client.set_secret(
+            full_name,
+            "PERSISTENT_MAX_MB",
+            str(int(_cfg("PERSISTENT_MAX_MB", 100) or 100)),
+        )
+        client.set_secret(
+            full_name,
+            "PERSISTENT_SYNC_MINUTES",
+            str(int(_cfg("PERSISTENT_SYNC_MINUTES", 5) or 5)),
+        )
         client.set_actions_workflow_permissions(full_name)
         db.add_activity(
             user_id,
@@ -883,9 +1222,16 @@ def _provision(app, user_id: int, session_id: int) -> None:
         run_status = run.get("status") or "queued"
         workflow_url = run.get("html_url")
         branch_tag = "" if source == "oauth" else " (PAT)"
+        # Jendela sesi versi server dimulai dari waktu pembuatan run di
+        # GitHub (waktu mulai aktual proses RDP). Saat koneksi pertama
+        # dilaporkan siap, expires_at di-baseline ulang sekali dari waktu
+        # "ready" runner (lihat _sync_run_to_db) agar waktu setup tidak
+        # memakan masa aktif.
+        run_created = db.parse_iso(run.get("run_started_at")) or db.parse_iso(run.get("created_at")) or db.utcnow()
+        provisional_expires = run_created + timedelta(minutes=run_duration)
         db.execute(
             "UPDATE rdp_sessions SET run_id = ?, repo_full_name = ?, status = ?, phase = ?, progress_note = ?, "
-            "workflow_url = ?, started_at = ?, last_checked_at = ?, "
+            "workflow_url = ?, started_at = ?, expires_at = ?, last_checked_at = ?, "
             "password_ciphertext = ? WHERE id = ?",
             (
                 run_id,
@@ -894,7 +1240,8 @@ def _provision(app, user_id: int, session_id: int) -> None:
                 "workflow_queued",
                 "Workflow RDP dijalankan, menunggu runner",
                 workflow_url,
-                run.get("created_at") or db.iso(),
+                db.iso(run_created),
+                db.iso(provisional_expires),
                 db.iso(),
                 config["password_ciphertext"],
                 session_id,
@@ -1018,8 +1365,19 @@ def _prepare_stale_sessions(user_id: int) -> None:
         )
 
 
-def start_session(app, user) -> dict[str, Any]:
+def start_session(
+    app,
+    user,
+    selection: dict[str, Any] | None = None,
+    parent_session_id: int | None = None,
+    restart_attempt: int = 0,
+) -> dict[str, Any]:
     user_id = int(user["id"])
+    # Akun dibanned tidak boleh menjalankan sesi baru (termasuk via auto-run).
+    fresh_user = db.query_one("SELECT status FROM users WHERE id = ?", (user_id,))
+    if fresh_user is not None and str(_col(fresh_user, "status", "active") or "active").lower() == "banned":
+        raise ConfigError("Akun Anda dibanned dan tidak dapat menjalankan RDP.")
+    choice = validate_start_selection(selection, user_id)
     missing = missing_configuration(user_id)
     if missing:
         _oplog("RDP_CONFIG_VALIDATION", user_id, result="incomplete", missing=",".join(item["key"] for item in missing))
@@ -1045,18 +1403,40 @@ def start_session(app, user) -> dict[str, Any]:
             raise ActiveSessionError("Proses START RDP sedang berjalan.")
         _active_workers.add(user_id)
 
+    # Preferensi persistent yang dikirim bersama RUN disimpan sebagai
+    # preferensi akun (berlaku juga untuk sesi berikutnya); snapshot sesi
+    # di bawah yang dipakai provisioning sesi ini.
+    if selection and ("persistent_enabled" in selection or "persistent" in selection):
+        desired = bool(choice["persistent_enabled"])
+        current_flag = bool(_col(config, "persistent_enabled", 0))
+        needs_storage = desired and not _col(config, "persistent_storage_id")
+        if desired != current_flag or needs_storage:
+            set_persistent_enabled(user_id, desired)
+            config = get_config(user_id)
+    storage_id = _col(config, "persistent_storage_id")
+    now_dt = db.utcnow()
     try:
         cursor = db.execute(
-            "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, started_at, "
-            "password_ciphertext, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, started_at, expires_at, "
+            "password_ciphertext, duration_minutes, auto_run_enabled, auto_run_state, restart_attempt, "
+            "parent_session_id, persistent_enabled, persistent_storage_id, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 PROVISIONING_STATUS,
                 "validating",
                 "Memulai provisioning RDP",
-                db.iso(),
+                db.iso(now_dt),
+                db.iso(now_dt + timedelta(minutes=int(choice["duration_minutes"]))),
                 config["password_ciphertext"],
-                db.iso(),
+                int(choice["duration_minutes"]),
+                1 if choice["auto_run_enabled"] else 0,
+                "armed" if choice["auto_run_enabled"] else "disabled",
+                int(restart_attempt or 0),
+                int(parent_session_id) if parent_session_id else None,
+                1 if choice["persistent_enabled"] else 0,
+                storage_id,
+                db.iso(now_dt),
             ),
         )
         session_id = int(cursor.lastrowid)
@@ -1069,7 +1449,14 @@ def start_session(app, user) -> dict[str, Any]:
             _active_workers.discard(user_id)
         raise
 
-    db.add_activity(user_id, "START RDP diminta.", "info", "session")
+    db.add_activity(
+        user_id,
+        "START RDP diminta"
+        f" (durasi {duration_label(int(choice['duration_minutes']))}"
+        + ("; auto-run aktif." if choice["auto_run_enabled"] else "."),
+        "info",
+        "session",
+    )
     security_audit(user_id, "rdp_start_requested", f"session={session_id}")
     _oplog("RDP_START_REQUEST", user_id, session_id)
 
@@ -1098,6 +1485,14 @@ def _status_label(row, active: bool) -> str:
     conclusion = row["conclusion"]
     phase = row["phase"] or ""
     expires = db.parse_iso(row["expires_at"])
+    if _col(row, "auto_run_state") == "restarting":
+        return "Restarting (auto-run)"
+    if status == EXPIRED_STATUS:
+        if _col(row, "auto_run_state") == "pending":
+            return "Sesi kedaluwarsa — auto-run restarting"
+        if _col(row, "auto_run_enabled", 0):
+            return "Sesi kedaluwarsa (auto-run)"
+        return "Sesi kedaluwarsa"
     if status == PROVISIONING_STATUS:
         return "Menyiapkan repository"
     if status == "cancelling":
@@ -1135,6 +1530,31 @@ def _remaining_seconds(expires_at: str | None) -> int:
     return max(0, int((expires - db.utcnow()).total_seconds()))
 
 
+def _auto_run_label(row, active: bool) -> str:
+    enabled = bool(_col(row, "auto_run_enabled", 0))
+    state = _col(row, "auto_run_state", "disabled") or "disabled"
+    if state == "restarting":
+        return "Restarting"
+    if state == "failed":
+        return "Failed"
+    if row["status"] == EXPIRED_STATUS and enabled:
+        return "Session Expired — auto-run restarting"
+    if enabled:
+        return "Auto-run Enabled"
+    return "Auto-run Disabled"
+
+
+def _session_duration_minutes(row) -> int | None:
+    duration = _col(row, "duration_minutes")
+    if duration:
+        return int(duration)
+    started = db.parse_iso(row["started_at"])
+    expires = db.parse_iso(row["expires_at"])
+    if started and expires and expires > started:
+        return int((expires - started).total_seconds() // 60)
+    return None
+
+
 def public_session(row) -> dict[str, Any] | None:
     if row is None:
         return None
@@ -1142,6 +1562,7 @@ def public_session(row) -> dict[str, Any] | None:
     expires_seconds = _remaining_seconds(row["expires_at"])
     if row["connection_ready"] and expires_seconds <= 0:
         active = False
+    duration_minutes = _session_duration_minutes(row)
     return {
         "id": int(row["id"]),
         "run_id": row["run_id"],
@@ -1161,6 +1582,15 @@ def public_session(row) -> dict[str, Any] | None:
         "expires_at": row["expires_at"],
         "finished_at": row["finished_at"],
         "remaining_seconds": expires_seconds,
+        "duration_minutes": duration_minutes,
+        "duration_label": duration_label(duration_minutes),
+        "auto_run_enabled": bool(_col(row, "auto_run_enabled", 0)),
+        "auto_run_state": _col(row, "auto_run_state", "disabled") or "disabled",
+        "auto_run_label": _auto_run_label(row, active),
+        "auto_run_last_error": _col(row, "auto_run_last_error"),
+        "restart_attempt": int(_col(row, "restart_attempt", 0) or 0),
+        "parent_session_id": _col(row, "parent_session_id"),
+        "persistent_enabled": bool(_col(row, "persistent_enabled", 0)),
         "error": row["error"],
         "created_at": row["created_at"],
     }
@@ -1174,6 +1604,11 @@ def latest_session_row(user_id: int):
 
 
 def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
+    if row["status"] == EXPIRED_STATUS:
+        # Status terminal lokal: scheduler backend sudah menyatakan sesi
+        # kedaluwarsa. Status GitHub yang masih in_progress tidak boleh
+        # menghidupkan kembali baris ini.
+        return
     run = client.get_run(full_name, int(row["run_id"]))
     status = run.get("status") or row["status"]
     conclusion = run.get("conclusion")
@@ -1191,6 +1626,8 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
         phase = "workflow_running"
 
     connection_error = None
+    baselined = int(_col(row, "expiry_baselined", 0) or 0)
+    persistent_stats: dict[str, Any] | None = None
     # connection.json hanya perlu diambil sampai sesi dinyatakan siap;
     # setelah itu salinan di DB yang dipakai agar refresh status ringan.
     if status in {"in_progress", "completed"} and not connection_ready:
@@ -1208,7 +1645,33 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
                     except (TypeError, ValueError):
                         port = current_app.config["RDP_PORT"]
                     rdp_username = connection.get("username") or rdp_username
-                    expires_at = connection.get("expires_at") or expires_at
+                    selected_duration = _col(row, "duration_minutes")
+                    if selected_duration and not baselined:
+                        # Baseline SATU KALI dari waktu "ready" versi runner
+                        # (server GitHub, bukan jam browser): masa aktif penuh
+                        # dihitung sejak RDP benar-benar siap, dibatasi keras
+                        # oleh timeout job GitHub sejak run dibuat.
+                        ready_started = db.parse_iso(connection.get("started_at")) or db.parse_iso(started_at)
+                        if ready_started:
+                            job_cap = int(_cfg("RDP_JOB_TIMEOUT_MINUTES", 360) or 360)
+                            run_created = db.parse_iso(started_at) or ready_started
+                            expires_at = db.iso(
+                                min(
+                                    ready_started + timedelta(minutes=int(selected_duration)),
+                                    run_created + timedelta(minutes=job_cap),
+                                )
+                            )
+                            started_at = db.iso(ready_started)
+                            baselined = 1
+                        else:
+                            expires_at = connection.get("expires_at") or expires_at
+                    else:
+                        expires_at = connection.get("expires_at") or expires_at
+                    if _col(row, "persistent_enabled", 0) and connection.get("persistent_restored_files") is not None:
+                        persistent_stats = {
+                            "file_count": connection.get("persistent_restored_files"),
+                            "size_bytes": connection.get("persistent_restored_bytes"),
+                        }
                     phase = "ready" if status != "completed" else "finished"
         except (json.JSONDecodeError, ValueError, TypeError):
             connection_error = "connection.json tidak dapat dibaca."
@@ -1228,7 +1691,7 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
     db.execute(
         "UPDATE rdp_sessions SET status = ?, conclusion = ?, phase = ?, connection_ready = ?, "
         "ip = ?, hostname = ?, port = ?, rdp_username = ?, started_at = ?, expires_at = ?, "
-        "finished_at = ?, error = ?, last_checked_at = ? WHERE id = ?",
+        "finished_at = ?, error = ?, last_checked_at = ?, expiry_baselined = ? WHERE id = ?",
         (
             status,
             conclusion,
@@ -1243,14 +1706,32 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             finished_at,
             connection_error,
             db.iso(),
+            baselined,
             row["id"],
         ),
     )
+    if persistent_stats:
+        try:
+            db.execute(
+                "UPDATE rdp_configs SET persistent_file_count = ?, persistent_size_bytes = ?, "
+                "persistent_last_sync_at = ?, persistent_updated_at = ? WHERE user_id = ?",
+                (
+                    int(persistent_stats.get("file_count") or 0),
+                    int(persistent_stats.get("size_bytes") or 0),
+                    db.iso(),
+                    db.iso(),
+                    row["user_id"],
+                ),
+            )
+        except (TypeError, ValueError):
+            pass
 
 
 def _refresh_latest(user_id: int, force: bool = False) -> None:
     row = latest_session_row(user_id)
     if row is None:
+        return
+    if row["status"] == EXPIRED_STATUS:
         return
     if row["run_id"] is None:
         return
@@ -1325,6 +1806,10 @@ def status_payload(user) -> dict[str, Any]:
         "session": session,
         "phases": phases,
         "activity": activity,
+        "durations": allowed_durations_payload(),
+        "default_duration_minutes": default_duration_minutes(user_id),
+        "auto_run_duration_minutes": int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
+        "persistent": persistent_payload(user_id),
         "server_time": db.iso(),
     }
 
@@ -1449,10 +1934,20 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
     if row is None:
         return {"ok": True, "active": False, "confirmed": True, "message": "Tidak ada sesi RDP yang berjalan."}
     if not _session_is_active(row) and row["status"] != PROVISIONING_STATUS:
+        # STOP pada sesi yang sudah berakhir tetap harus membatalkan
+        # auto-run yang tertunda (mis. sesi kedaluwarsa yang menunggu restart).
+        if _col(row, "auto_run_enabled", 0) or _col(row, "auto_run_state") in {"pending", "armed", "restarting"}:
+            db.execute(
+                "UPDATE rdp_sessions SET auto_run_enabled = 0, auto_run_state = 'disabled', "
+                "auto_run_next_at = NULL WHERE id = ?",
+                (row["id"],),
+            )
+            db.add_activity(user_id, "Auto-run dinonaktifkan atas permintaan pengguna.", "warning", "session")
+            security_audit(user_id, "auto_run_disabled_by_stop", f"session={row['id']}")
         return {
             "ok": True,
             "active": False,
-            "confirmed": row["status"] == "completed",
+            "confirmed": row["status"] in {"completed", "cancelled", EXPIRED_STATUS},
             "message": "Sesi RDP sudah tidak aktif.",
         }
 
@@ -1460,6 +1955,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
         _oplog("RDP_STOP_REQUEST", user_id, int(row["id"]), run_id=row["run_id"], stage="provisioning")
         db.execute(
             "UPDATE rdp_sessions SET cancel_requested = 1, status = 'cancelling', "
+            "auto_run_enabled = 0, auto_run_state = 'disabled', auto_run_next_at = NULL, "
             "phase = 'cancelling', progress_note = 'Permintaan penghentian diterima' WHERE id = ?",
             (row["id"],),
         )
@@ -1477,6 +1973,20 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
     if config is None:
         raise ConfigError("Konfigurasi repository tidak ditemukan.")
     full_name = row["repo_full_name"] or f"{config['repo_owner']}/{config['repo_name']}"
+    # STOP manual selalu mematikan auto-run sesi ini lebih dulu, agar
+    # kedaluwarsa/penyelesaian workflow setelah STOP tidak memicu restart.
+    was_auto_run = bool(_col(row, "auto_run_enabled", 0)) or _col(row, "auto_run_state") in {
+        "armed",
+        "pending",
+        "restarting",
+    }
+    db.execute(
+        "UPDATE rdp_sessions SET cancel_requested = 1, auto_run_enabled = 0, "
+        "auto_run_state = 'disabled', auto_run_next_at = NULL WHERE id = ?",
+        (row["id"],),
+    )
+    if was_auto_run:
+        db.add_activity(user_id, "Auto-run dinonaktifkan karena sesi dihentikan manual.", "warning", "session")
     client = client_for_user(user_id)
     _oplog("RDP_STOP_REQUEST", user_id, int(row["id"]), run_id=row["run_id"], repo=full_name)
     cancelled_requested = False
@@ -1538,7 +2048,11 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
     }
 
 
-def restart_session(app, user) -> dict[str, Any]:
+def restart_session(
+    app,
+    user,
+    selection: dict[str, Any] | None = None,
+) -> dict[str, Any]:
     user_id = int(user["id"])
     row = latest_session_row(user_id)
     _oplog(
@@ -1547,6 +2061,16 @@ def restart_session(app, user) -> dict[str, Any]:
         int(row["id"]) if row else None,
         active=bool(row and _session_is_active(row)),
     )
+    if selection is None and row is not None:
+        # Restart manual mewarisi pilihan sesi sebelumnya (ditangkap SEBELUM
+        # stop menonaktifkan auto-run pada baris lama).
+        duration = _col(row, "duration_minutes") or default_duration_minutes(user_id)
+        selection = {
+            "duration_minutes": int(duration),
+            "auto_run_enabled": bool(_col(row, "auto_run_enabled", 0))
+            and int(duration) == int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
+            "persistent_enabled": bool(_col(row, "persistent_enabled", 0)),
+        }
     if row and _session_is_active(row):
         stop_result = stop_session(user, wait_seconds=20)
         if not stop_result.get("confirmed"):
@@ -1554,7 +2078,262 @@ def restart_session(app, user) -> dict[str, Any]:
             raise ActiveSessionError(
                 "Sesi sebelumnya belum berhenti menurut GitHub. Tunggu sampai status berhenti, lalu coba restart lagi."
             )
-    return start_session(app, user)
+    return start_session(
+        app,
+        user,
+        selection,
+        parent_session_id=int(row["id"]) if row else None,
+        restart_attempt=0,
+    )
+
+
+# ---------------------------------------------------------------------------
+# Kedaluwarsa sesi & auto-run (scheduler backend)
+# ---------------------------------------------------------------------------
+def _mark_session_expired(row, *, from_completed: bool = False) -> bool:
+    """Transisi atomik sesi aktif/selesai -> expired. True bila klaim berhasil.
+
+    Klaim memakai status awal pada WHERE sehingga dua worker (multi-proses
+    Gunicorn) tidak dapat memproses sesi yang sama dua kali.
+    """
+    now = db.iso()
+    was_auto = bool(_col(row, "auto_run_enabled", 0))
+    cursor = db.execute(
+        "UPDATE rdp_sessions SET status = ?, phase = 'expired', "
+        "progress_note = 'Masa aktif sesi berakhir (waktu server)', finished_at = ?, "
+        "auto_run_state = CASE WHEN auto_run_enabled = 1 THEN 'pending' ELSE auto_run_state END, "
+        "auto_run_next_at = CASE WHEN auto_run_enabled = 1 THEN ? ELSE auto_run_next_at END "
+        "WHERE id = ? AND status = ?",
+        (EXPIRED_STATUS, now, now, row["id"], row["status"]),
+    )
+    if not cursor.rowcount:
+        return False
+    user_id = int(row["user_id"])
+    suffix = " Auto-run akan menjalankan sesi baru." if was_auto else ""
+    db.add_activity(user_id, f"Sesi RDP kedaluwarsa dan dihentikan otomatis.{suffix}", "warning", "session")
+    security_audit(user_id, "rdp_session_expired", f"session={row['id']} from={row['status']}")
+    _oplog("RDP_SESSION_EXPIRED", user_id, int(row["id"]), auto_run=was_auto)
+    return True
+
+
+def _cancel_run_best_effort(row) -> None:
+    if not row["run_id"]:
+        return
+    config = get_config(int(row["user_id"]))
+    if config is None:
+        return
+    full_name = row["repo_full_name"] or f"{config['repo_owner']}/{config['repo_name']}"
+    try:
+        client_for_user(int(row["user_id"])).cancel_run(full_name, int(row["run_id"]))
+    except Exception:
+        # Kedaluwarsa lokal tetap final; konfirmasi berhenti diperiksa ulang
+        # secara ketat sebelum auto-run boleh memulai sesi baru.
+        current_app.logger.warning("Cancel run kedaluwarsa gagal untuk sesi %s", row["id"])
+
+
+def expire_due_sessions() -> list[int]:
+    """Tandai sesi yang melewati expires_at (waktu server) sebagai expired.
+
+    Dipanggil scheduler backend setiap interval. Sesi yang belum ter-baseline
+    (koneksi belum pernah tersinkron) diberi tenggat tambahan agar sinkronisasi
+    berkesempatan meng-baseline dari waktu ready runner sebelum dinyatakan
+    kedaluwarsa.
+    """
+    processed: list[int] = []
+    now = db.utcnow()
+    placeholders = ", ".join("?" for _ in ACTIVE_RUN_STATUSES)
+    rows = db.query_all(
+        "SELECT * FROM rdp_sessions WHERE status IN "
+        f"({placeholders}) AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY id",
+        (*sorted(ACTIVE_RUN_STATUSES), db.iso(now)),
+    )
+    for row in rows:
+        user_id = int(row["user_id"])
+        # Beri kesempatan sync/baseline sebelum klaim kedaluwarsa.
+        try:
+            _refresh_latest(user_id, force=True)
+        except Exception:
+            current_app.logger.exception("Refresh sebelum kedaluwarsa gagal user=%s", user_id)
+        fresh = db.query_one("SELECT * FROM rdp_sessions WHERE id = ?", (row["id"],))
+        if fresh is None or fresh["status"] not in ACTIVE_RUN_STATUSES:
+            continue
+        expires = db.parse_iso(fresh["expires_at"])
+        if expires is None or expires > db.utcnow():
+            continue
+        unbaselined = not int(_col(fresh, "expiry_baselined", 0) or 0) and not fresh["connection_ready"]
+        if unbaselined and _col(fresh, "duration_minutes") and (db.utcnow() - expires) < timedelta(minutes=5):
+            continue
+        if _mark_session_expired(fresh):
+            _cancel_run_best_effort(fresh)
+            processed.append(int(fresh["id"]))
+
+    # Workflow SELESAI TEPAT saat masa aktif habis (loop runner berakhir
+    # sendiri / job timeout 360): baris berstatus completed dengan auto-run
+    # armed dan bukan hasil STOP manual juga dipromosikan ke expired agar
+    # rantainya berlanjut. STOP manual menandai cancel_requested=1 dan
+    # menonaktifkan auto-run, sehingga tidak masuk jalur ini.
+    rows = db.query_all(
+        "SELECT * FROM rdp_sessions WHERE status = 'completed' AND auto_run_enabled = 1 "
+        "AND auto_run_state = 'armed' AND cancel_requested = 0 "
+        "AND (conclusion IS NULL OR conclusion != 'cancelled') "
+        "AND expires_at IS NOT NULL AND expires_at <= ? ORDER BY id",
+        (db.iso(now),),
+    )
+    for row in rows:
+        if _mark_session_expired(row, from_completed=True):
+            processed.append(int(row["id"]))
+    return processed
+
+
+def _confirm_run_stopped(user_id: int, row) -> bool:
+    """True bila run GitHub sesi lama terkonfirmasi completed/404."""
+    if not row["run_id"]:
+        return True
+    config = get_config(user_id)
+    if config is None:
+        raise _AutoRunFatal("Konfigurasi repository tidak ditemukan.")
+    full_name = row["repo_full_name"] or f"{config['repo_owner']}/{config['repo_name']}"
+    client = client_for_user(user_id)
+    timeout = int(_cfg("AUTO_RUN_STOP_TIMEOUT_SECONDS", 90) or 90)
+    poll = float(_cfg("AUTO_RUN_STOP_POLL_SECONDS", 3) or 3)
+
+    def run_status() -> str | None:
+        try:
+            return client.get_run(full_name, int(row["run_id"])).get("status")
+        except GitHubError as exc:
+            if exc.status == 404:
+                return "completed"
+            raise
+
+    if run_status() == "completed":
+        return True
+    try:
+        client.cancel_run(full_name, int(row["run_id"]))
+    except GitHubError as exc:
+        if exc.status not in (404, 409):
+            raise
+    deadline = time.time() + max(0, timeout)
+    while True:
+        if run_status() == "completed":
+            return True
+        if time.time() >= deadline:
+            return False
+        if poll > 0:
+            time.sleep(poll)
+
+
+def _auto_run_fail(row, message: str, attempts: int, *, fatal: bool = False) -> None:
+    user_id = int(row["user_id"])
+    max_attempts = int(_cfg("AUTO_RUN_MAX_ATTEMPTS", 3) or 3)
+    if fatal or attempts >= max_attempts:
+        db.execute(
+            "UPDATE rdp_sessions SET auto_run_state = 'failed', auto_run_last_error = ?, "
+            "auto_run_attempts = ?, auto_run_next_at = NULL WHERE id = ?",
+            (message[:1000], attempts, row["id"]),
+        )
+        db.add_activity(
+            user_id,
+            f"Auto-run gagal dan dihentikan: {message[:300]}",
+            "error",
+            "session",
+        )
+        security_audit(user_id, "rdp_auto_run_failed", f"session={row['id']} error={message[:200]}")
+        _oplog("RDP_AUTO_RUN_FAILED", user_id, int(row["id"]), attempts=attempts)
+        return
+    backoff = int(_cfg("AUTO_RUN_RETRY_BACKOFF_SECONDS", 60) or 60)
+    next_at = db.iso(db.utcnow() + timedelta(seconds=backoff * attempts))
+    db.execute(
+        "UPDATE rdp_sessions SET auto_run_state = 'pending', auto_run_last_error = ?, "
+        "auto_run_attempts = ?, auto_run_next_at = ? WHERE id = ?",
+        (message[:1000], attempts, next_at, row["id"]),
+    )
+    db.add_activity(
+        user_id,
+        f"Auto-run menunggu percobaan ulang ({attempts}/{max_attempts}): {message[:250]}",
+        "warning",
+        "session",
+    )
+
+
+def run_auto_run_due(app) -> list[int]:
+    """Jalankan restart otomatis untuk sesi 6 jam yang sudah kedaluwarsa.
+
+    Idempotensi: klaim atomik pending -> restarting. Sesi baru hanya dibuat
+    SETELAH run lama terkonfirmasi berhenti di GitHub, sehingga tidak pernah
+    ada dua proses RDP aktif untuk satu pengguna (juga dijaga partial unique
+    index satu sesi aktif per pengguna di database).
+    """
+    started: list[int] = []
+    now_iso = db.iso()
+    rows = db.query_all(
+        "SELECT * FROM rdp_sessions WHERE auto_run_enabled = 1 AND auto_run_state = 'pending' "
+        "AND (auto_run_next_at IS NULL OR auto_run_next_at <= ?) ORDER BY id",
+        (now_iso,),
+    )
+    for row in rows:
+        cursor = db.execute(
+            "UPDATE rdp_sessions SET auto_run_state = 'restarting' WHERE id = ? AND auto_run_state = 'pending'",
+            (row["id"],),
+        )
+        if not cursor.rowcount:
+            continue  # worker lain sudah mengklaim
+        user_id = int(row["user_id"])
+        attempts = int(_col(row, "auto_run_attempts", 0) or 0) + 1
+        try:
+            user = db.query_one("SELECT * FROM users WHERE id = ?", (user_id,))
+            if user is None or str(_col(user, "status", "active") or "active").lower() == "banned":
+                raise _AutoRunFatal("Akun tidak ditemukan atau dibanned; auto-run dihentikan.")
+            max_restarts = int(_cfg("AUTO_RUN_MAX_RESTARTS", 24) or 0)
+            chain = int(_col(row, "restart_attempt", 0) or 0)
+            if max_restarts > 0 and chain >= max_restarts:
+                raise _AutoRunFatal(
+                    f"Batas rantai auto-run ({max_restarts}x restart otomatis) tercapai. "
+                    "Mulai sesi baru secara manual untuk melanjutkan."
+                )
+            missing = missing_configuration(user_id)
+            if missing:
+                labels = ", ".join(item["label"] for item in missing)
+                raise ConfigError(f"Konfigurasi auto-run belum lengkap: {labels}")
+            if not _confirm_run_stopped(user_id, row):
+                raise ConfigError("Sesi sebelumnya belum berhenti menurut GitHub; restart ditunda.")
+            config = get_config(user_id)
+            new_session = start_session(
+                app,
+                user,
+                {
+                    "duration_minutes": int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)),
+                    "auto_run_enabled": True,
+                    "persistent_enabled": bool(_col(config, "persistent_enabled", 0)),
+                },
+                parent_session_id=int(row["id"]),
+                restart_attempt=chain + 1,
+            )
+            db.execute(
+                "UPDATE rdp_sessions SET auto_run_state = 'completed', auto_run_last_error = NULL, "
+                "auto_run_next_at = NULL WHERE id = ?",
+                (row["id"],),
+            )
+            db.add_activity(
+                user_id,
+                f"Auto-run: sesi RDP baru dimulai (restart ke-{chain + 1}).",
+                "success",
+                "session",
+            )
+            security_audit(
+                user_id, "rdp_auto_run_started", f"from_session={row['id']} new_session={new_session.get('id')}"
+            )
+            _oplog("RDP_AUTO_RUN_STARTED", user_id, int(row["id"]), new_session=new_session.get("id"))
+            started.append(int(new_session["id"]))
+        except _AutoRunFatal as exc:
+            _auto_run_fail(row, str(exc), attempts, fatal=True)
+        except ActiveSessionError as exc:
+            _auto_run_fail(row, str(exc), attempts)
+        except (ConfigError, GitHubError, EncryptionError) as exc:
+            _auto_run_fail(row, str(exc), attempts)
+        except Exception:
+            current_app.logger.exception("Auto-run gagal tak terduga sesi=%s", row["id"])
+            _auto_run_fail(row, "Terjadi kesalahan internal saat auto-run. Periksa log server.", attempts)
+    return started
 
 
 # ---------------------------------------------------------------------------

@@ -169,10 +169,10 @@
       </label>
 
       <label class="field">
-        <span class="field-label">Durasi sesi (menit)</span>
+        <span class="field-label">Durasi sesi default (menit)</span>
         <input type="number" name="session_minutes" min="5" max="{{ max_session_minutes }}"
                value="{{ config.session_minutes or default_session_minutes }}" required>
-        <span class="field-help">Maksimum {{ max_session_minutes }} menit (batas runner GitHub).</span>
+        <span class="field-help">Dipakai sebagai pilihan awal di Dashboard. Durasi final dipilih sebelum RUN dari preset 10 menit–6 jam; auto-run 6 jam dan penyimpanan data diatur di Dashboard.</span>
       </label>
 
       <label class="field checkbox-field">

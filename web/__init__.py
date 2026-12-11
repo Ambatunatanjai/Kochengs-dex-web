@@ -86,6 +86,16 @@ def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
         if applied:
             app.logger.info("Migrasi database diterapkan: %s", ", ".join(applied))
 
+    # Scheduler kedaluwarsa/auto-run backend (thread daemon; jadwal dari DB
+    # sehingga pulih setelah restart dan tidak bergantung browser). Kegagalan
+    # memulai scheduler tidak boleh menggagalkan aplikasi.
+    try:
+        from . import rdp_scheduler
+
+        rdp_scheduler.start_scheduler(app)
+    except Exception:
+        app.logger.exception("rdp_scheduler: gagal memulai scheduler sesi RDP")
+
     _register_context(app)
     _register_error_handlers(app)
     _register_cli(app)
@@ -144,6 +154,11 @@ def _register_context(app: Flask) -> None:
             "google_oauth_enabled": bool(app.config.get("GOOGLE_CLIENT_ID") and app.config.get("GOOGLE_CLIENT_SECRET")),
             "max_session_minutes": app.config.get("MAX_SESSION_MINUTES", 355),
             "default_session_minutes": app.config.get("DEFAULT_SESSION_MINUTES", 350),
+            "session_durations": [
+                {"minutes": int(m), "label": (f"{int(m) // 60} jam" if int(m) % 60 == 0 else f"{int(m)} menit")}
+                for m in (app.config.get("ALLOWED_SESSION_MINUTES") or (10, 20, 60, 120, 180, 240, 300, 360))
+            ],
+            "auto_run_duration_minutes": int(app.config.get("AUTO_RUN_SESSION_MINUTES", 360)),
         }
 
     @app.template_filter("human_dt")

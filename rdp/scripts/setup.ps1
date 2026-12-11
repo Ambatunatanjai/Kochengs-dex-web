@@ -10,12 +10,34 @@ $BrandName       = "Kochengsdex"
 $RdpPort         = 3389
 $DefaultUser     = "Kocheng"
 $DefaultMinutes  = 350
-$MaxMinutes      = 355
+# Batas keras job GitHub-hosted adalah timeout-minutes workflow (360).
+$MaxMinutes      = 360
 $WallpaperTask   = "KochengsdexWallpaper"
 $PublicWallpaper = "C:\Users\Public\kochengsdex-wallpaper.jpg"
 $WallpaperScript = "C:\Users\Public\kochengsdex-set-wallpaper.ps1"
 $WallpaperAsset  = Join-Path $PSScriptRoot "..\assets\kochengsdex-wallpaper.jpg"
 $RepoRoot        = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
+
+# Persistent data: runner bersifat ephemeral, jadi data kerja disimpan
+# sebagai file di persistent-data/ pada repository milik pengguna sendiri.
+# Folder ini di-restore sebelum sesi dinyatakan siap dan di-snapshot
+# berkala selama sesi berjalan. Karena data melekat pada repository,
+# data tetap tersedia pada sesi/IP berikutnya.
+$PersistentDirName   = "persistent-data"
+$PersistentRoot      = Join-Path $RepoRoot $PersistentDirName
+$PersistentEnabled   = ($env:PERSISTENT_ENABLED -eq "1")
+$PersistentMaxMB     = 100
+$parsedMaxMB = 0
+if ([int]::TryParse($env:PERSISTENT_MAX_MB, [ref]$parsedMaxMB) -and $parsedMaxMB -gt 0) {
+  $PersistentMaxMB = [Math]::Min($parsedMaxMB, 1000)
+}
+$PersistentMaxBytes  = [long]$PersistentMaxMB * 1MB
+$PersistentFileMax   = 25MB
+$PersistentSyncMin   = 5
+$parsedSyncMin = 0
+if ([int]::TryParse($env:PERSISTENT_SYNC_MINUTES, [ref]$parsedSyncMin) -and $parsedSyncMin -gt 0) {
+  $PersistentSyncMin = [Math]::Min([Math]::Max($parsedSyncMin, 1), 60)
+}
 
 function Write-Step($message) {
   Write-Host ""
@@ -28,6 +50,106 @@ function Write-Ok($message) {
 
 function Write-Skip($message) {
   Write-Host "    $message" -ForegroundColor DarkGray
+}
+
+function Push-RepoChanges {
+  param([string]$Message)
+  Set-Location $RepoRoot
+  git config user.name $BrandName
+  git config user.email "kochengsdex@users.noreply.github.com"
+  git diff --cached --quiet | Out-Null
+  if ($LASTEXITCODE -eq 0) {
+    Write-Skip "no repository changes to push."
+    return $false
+  }
+  git commit -m $Message | Out-Host
+  $pushed = $false
+  for ($attempt = 1; $attempt -le 3; $attempt++) {
+    git push 2>&1 | ForEach-Object { Write-Host "    $_" }
+    if ($LASTEXITCODE -eq 0) { $pushed = $true; break }
+    Start-Sleep -Seconds (5 * $attempt)
+    git pull --rebase --autostash 2>&1 | ForEach-Object { Write-Host "    $_" }
+  }
+  return $pushed
+}
+
+function Get-PersistentSources {
+  return @(
+    @{ Name = "kochengsdex-data"; Path = "C:\KochengsdexData" },
+    @{ Name = "desktop"; Path = "C:\Users\$user\Desktop" },
+    @{ Name = "documents"; Path = "C:\Users\$user\Documents" }
+  )
+}
+
+function Sync-PersistentData {
+  if (-not $PersistentEnabled) { return }
+  try {
+    Write-Step "Saving persistent data to the repository"
+    $candidates = New-Object System.Collections.Generic.List[object]
+    foreach ($source in (Get-PersistentSources)) {
+      if (-not (Test-Path $source.Path)) { continue }
+      foreach ($file in (Get-ChildItem -Path $source.Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+        if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+        $relative = $file.FullName.Substring($source.Path.Length).TrimStart("\")
+        $candidates.Add([PSCustomObject]@{
+          FullName = $file.FullName; Length = [long]$file.Length
+          Source = $source.Name; Relative = $relative
+        })
+      }
+    }
+    # Pilih file terkecil lebih dulu sampai batas total; file raksasa per
+    # file dilewati agar snapshot tidak menembus batas repo GitHub.
+    $selected = @()
+    $total = [long]0
+    foreach ($candidate in ($candidates | Sort-Object Length)) {
+      if ($candidate.Length -gt $PersistentFileMax) { continue }
+      if ($total + $candidate.Length -gt $PersistentMaxBytes) { continue }
+      $selected += $candidate
+      $total += $candidate.Length
+    }
+    foreach ($source in (Get-PersistentSources)) {
+      $target = Join-Path $PersistentRoot $source.Name
+      if (Test-Path $target) { Remove-Item -Path $target -Recurse -Force -ErrorAction SilentlyContinue }
+    }
+    foreach ($item in $selected) {
+      $destination = Join-Path (Join-Path $PersistentRoot $item.Source) $item.Relative
+      $folder = Split-Path -Parent $destination
+      if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
+      Copy-Item -Path $item.FullName -Destination $destination -Force -ErrorAction SilentlyContinue
+    }
+    Write-Ok "persistent snapshot: $($selected.Count) file(s), $([Math]::Round($total / 1MB, 2)) MB (limit $PersistentMaxMB MB)"
+    Set-Location $RepoRoot
+    git add -- $PersistentDirName
+    Push-RepoChanges "${BrandName}: persistent data snapshot"
+  } catch {
+    Write-Skip "persistent snapshot failed and was skipped: $($_.Exception.Message)"
+  }
+}
+
+function Restore-PersistentData {
+  $script:PersistentRestoredFiles = 0
+  $script:PersistentRestoredBytes = [long]0
+  if (-not $PersistentEnabled) {
+    Write-Skip "persistent storage is disabled; saved data is left untouched in the repository."
+    return
+  }
+  if (-not (Test-Path $PersistentRoot)) {
+    Write-Skip "no persistent data found in the repository yet; starting fresh."
+    return
+  }
+  Write-Step "Restoring persistent data"
+  foreach ($source in (Get-PersistentSources)) {
+    $saved = Join-Path $PersistentRoot $source.Name
+    if (-not (Test-Path $saved)) { continue }
+    if (-not (Test-Path $source.Path)) {
+      New-Item -ItemType Directory -Path $source.Path -Force | Out-Null
+    }
+    & robocopy.exe $saved $source.Path /E /R:1 /W:1 /NFL /NDL /NJH /NJS | Out-Null
+    $restored = Get-ChildItem -Path $saved -Recurse -File -Force -ErrorAction SilentlyContinue
+    $script:PersistentRestoredFiles += @($restored).Count
+    foreach ($file in $restored) { $script:PersistentRestoredBytes += [long]$file.Length }
+    Write-Ok "restored $($source.Name): $(@($restored).Count) file(s)"
+  }
 }
 
 function Test-IsAdmin {
@@ -426,6 +548,10 @@ if ([string]::IsNullOrWhiteSpace($ip) -or $ip -notmatch "^\d{1,3}(\.\d{1,3}){3}$
 }
 Write-Ok "Tailnet address: $ip"
 
+# Restore persistent data BEFORE the session is declared ready, so the
+# desktop is already complete when the user connects.
+Restore-PersistentData
+
 # ---------------------------------------------------------------------------
 # Readiness
 # ---------------------------------------------------------------------------
@@ -464,6 +590,9 @@ $connection = @{
   started_at = $started.ToString("o")
   expires_at = $expires.ToString("o")
   run_id     = $env:GITHUB_RUN_ID
+  persistent_enabled         = [bool]$PersistentEnabled
+  persistent_restored_files  = [int]$script:PersistentRestoredFiles
+  persistent_restored_bytes  = [long]$script:PersistentRestoredBytes
 }
 $connectionJson = $connection | ConvertTo-Json
 [System.IO.File]::WriteAllText(
@@ -473,26 +602,15 @@ $connectionJson = $connection | ConvertTo-Json
 )
 
 Set-Location $RepoRoot
-git config user.name $BrandName
-git config user.email "kochengsdex@users.noreply.github.com"
 git add connection.json
 
-if (git diff --cached --quiet) {
-  Write-Skip "connection.json is already up to date."
+$pushed = Push-RepoChanges "${BrandName}: desktop ready on $ip"
+if ($pushed) {
+  Write-Ok "connection details saved to the repository"
 } else {
-  git commit -m "${BrandName}: desktop ready on $ip" | Out-Host
-  $pushed = $false
-  for ($attempt = 1; $attempt -le 3; $attempt++) {
-    git push 2>&1 | ForEach-Object { Write-Host "    $_" }
-    if ($LASTEXITCODE -eq 0) {
-      $pushed = $true
-      break
-    }
-    Start-Sleep -Seconds (5 * $attempt)
-    git pull --rebase --autostash 2>&1 | ForEach-Object { Write-Host "    $_" }
-  }
-  if ($pushed) {
-    Write-Ok "connection details saved to the repository"
+  $diffCheck = $LASTEXITCODE
+  if ($diffCheck -eq 0) {
+    Write-Skip "connection.json is already up to date."
   } else {
     Write-Warning "connection details could not be pushed, but the desktop is still usable."
   }
@@ -541,11 +659,23 @@ Connect with ``mstsc /v:${ip}:$RdpPort``.
 }
 
 Write-Step "Desktop is live for $minutes minutes"
+# Snapshot awal menangkap file yang dibuat selama setup; snapshot berkala
+# membatasi kehilangan bila sesi dihentikan mendadak (STOP/cancel oleh
+# GitHub dapat memotong snapshot akhir).
+Sync-PersistentData
+$lastPersistentSync = Get-Date
 while ($true) {
   $remaining = $expires - (Get-Date).ToUniversalTime()
   if ($remaining.TotalSeconds -le 0) { break }
   $left = [int][Math]::Ceiling($remaining.TotalMinutes)
   Write-Host "[Kochengsdex] session alive, $left minute(s) left"
-  Start-Sleep -Seconds ([Math]::Min(300, [int][Math]::Max(1, $remaining.TotalSeconds)))
+  Start-Sleep -Seconds ([Math]::Min(60, [int][Math]::Max(1, $remaining.TotalSeconds)))
+  if ($PersistentEnabled -and ((Get-Date) - $lastPersistentSync).TotalMinutes -ge $PersistentSyncMin) {
+    Sync-PersistentData
+    $lastPersistentSync = Get-Date
+  }
 }
+# Snapshot akhir sebelum runner dimatikan (hanya tercapai bila loop habis
+# secara wajar; cancel mendadak oleh GitHub tidak menjamin langkah ini).
+Sync-PersistentData
 Write-Step "Session finished. The Kochengsdex desktop is shutting down."

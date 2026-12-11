@@ -24,6 +24,10 @@
     pollFailures: 0,
     pollWarned: false,
     autoRevealedFor: null,
+    serverOffsetMs: 0,
+    selectionTouched: false,
+    persistentDirty: false,
+    countdownTarget: null,
   };
 
   const el = {
@@ -50,6 +54,22 @@
     logPause: document.querySelector("[data-log-pause]"),
     guide: document.querySelector("[data-guide-dialog]"),
     meter: document.querySelector("[data-session-meter]"),
+    durationOptions: Array.from(document.querySelectorAll("[data-duration-option]")),
+    durationSelected: document.querySelector("[data-duration-selected]"),
+    durationHint: document.querySelector("[data-duration-hint]"),
+    autoRunToggle: document.querySelector("[data-auto-run-toggle]"),
+    autoRunStatus: document.querySelector("[data-auto-run-status]"),
+    countdown: document.querySelector("[data-session-countdown]"),
+    persistentForm: document.querySelector("[data-persistent-form]"),
+    persistentToggle: document.querySelector("[data-persistent-toggle]"),
+    persistentSave: document.querySelector("[data-persistent-save]"),
+    persistentRefresh: document.querySelector("[data-persistent-refresh]"),
+    persistentBadge: document.querySelector("[data-persistent-badge]"),
+    persistentNote: document.querySelector("[data-persistent-note]"),
+    persistentApplyNote: document.querySelector("[data-persistent-apply-note]"),
+    resetForm: document.querySelector("[data-persistent-reset-form]"),
+    resetConfirm: document.querySelector("[data-reset-confirm]"),
+    resetButton: document.querySelector("[data-persistent-reset]"),
   };
 
   // Kesiapan START selalu diambil dari payload /api/status terbaru,
@@ -79,6 +99,167 @@
 
   function isActive() {
     return Boolean(session()?.active);
+  }
+
+  const AUTO_RUN_MINUTES = 360;
+
+  function allowedDurations() {
+    const list = state.status?.durations;
+    if (Array.isArray(list) && list.length) return list;
+    return [10, 20, 60, 120, 180, 240, 300, 360].map((m) => ({
+      minutes: m,
+      label: m % 60 === 0 ? `${m / 60} jam` : `${m} menit`,
+    }));
+  }
+
+  function durationLabel(minutes) {
+    const found = allowedDurations().find((d) => d.minutes === Number(minutes));
+    if (found) return found.label;
+    minutes = Number(minutes) || 0;
+    return minutes % 60 === 0 && minutes ? `${minutes / 60} jam` : `${minutes} menit`;
+  }
+
+  function selectedDuration() {
+    const checked = el.durationOptions.find((input) => input.checked);
+    return checked ? Number(checked.value) : null;
+  }
+
+  function setSelectedDuration(minutes) {
+    const exists = el.durationOptions.some((input) => Number(input.value) === Number(minutes));
+    if (exists) {
+      el.durationOptions.forEach((input) => {
+        input.checked = Number(input.value) === Number(minutes);
+      });
+    }
+    syncDurationChrome();
+  }
+
+  function syncDurationChrome() {
+    const minutes = selectedDuration();
+    if (el.durationSelected) {
+      el.durationSelected.textContent = minutes ? `Terpilih: ${durationLabel(minutes)}` : "Belum dipilih";
+    }
+    if (el.autoRunToggle) {
+      const sixHour = minutes === AUTO_RUN_MINUTES;
+      el.autoRunToggle.disabled = !sixHour || isActive();
+      if (!sixHour) el.autoRunToggle.checked = false;
+    }
+    syncAutoRunStatus();
+  }
+
+  function syncAutoRunStatus() {
+    if (!el.autoRunStatus) return;
+    const current = session();
+    if (current && (isActive() || current.status === "expired" || current.auto_run_enabled)) {
+      // Status sesi berjalan/kedaluwarsa berasal dari backend.
+      const enabled = Boolean(current.auto_run_enabled);
+      el.autoRunStatus.textContent = enabled
+        ? `${current.auto_run_label || "Auto-run Enabled"} — sesi 6 jam dijalankan kembali otomatis setelah kedaluwarsa, setelah sesi sebelumnya berhenti.`
+        : `${current.auto_run_label || "Auto-run Disabled"} — sesi ini tidak akan dijalankan ulang otomatis.`;
+      if (el.autoRunToggle && isActive()) el.autoRunToggle.checked = enabled;
+      return;
+    }
+    const minutes = selectedDuration();
+    if (minutes !== AUTO_RUN_MINUTES) {
+      el.autoRunStatus.textContent = "Auto-run Disabled — hanya tersedia bila durasi 6 jam dipilih.";
+    } else if (el.autoRunToggle?.checked) {
+      el.autoRunStatus.textContent = "Auto-run Enabled — sesi akan dijalankan kembali otomatis di backend setelah masa 6 jam habis.";
+    } else {
+      el.autoRunStatus.textContent = "Auto-run Disabled — aktifkan untuk restart otomatis setelah 6 jam.";
+    }
+  }
+
+  function syncRunControls(data) {
+    const current = data.session || null;
+    const active = Boolean(current?.active);
+    const config = data.config || {};
+    // Pilihan pengguna sebelum RUN tidak boleh ditimpa polling status;
+    // hanya adopsi nilai server sebelum pengguna menyentuh kontrol, atau
+    // selalu saat sesi aktif (kontrol terkunci pada durasi sesi berjalan).
+    if (active && current?.duration_minutes) {
+      state.selectionTouched = false;
+      setSelectedDuration(current.duration_minutes);
+    } else if (!state.selectionTouched) {
+      const wanted = current?.duration_minutes || data.default_duration_minutes || null;
+      if (wanted) setSelectedDuration(wanted);
+      else if (typeof config.session_minutes === "number") {
+        const configured = config.session_minutes;
+        const presets = allowedDurations().map((d) => d.minutes).sort((a, b) => a - b);
+        const pick = presets.find((m) => m >= configured) ?? presets[presets.length - 1];
+        if (pick) setSelectedDuration(pick);
+      }
+    }
+    const controlsDisabled = active;
+    el.durationOptions.forEach((input) => {
+      input.disabled = controlsDisabled;
+    });
+    if (el.durationHint) {
+      el.durationHint.textContent = active
+        ? "Sesi sedang berjalan — durasi di kunci pada pilihan saat sesi dimulai. Pilihan baru berlaku pada START berikutnya."
+        : "Durasi dihitung dari waktu server sejak RDP dijalankan, tersimpan di backend, dan sesi berhenti otomatis saat habis — termasuk setelah halaman dimuat ulang.";
+    }
+    syncDurationChrome();
+    if (el.persistentApplyNote) {
+      el.persistentApplyNote.textContent = active
+        ? "Perubahan penyimpanan berlaku pada sesi berikutnya (sesi berjalan tidak berubah)."
+        : "";
+    }
+  }
+
+  function formatBytes(bytes) {
+    const value = Number(bytes) || 0;
+    if (value < 1024) return `${value} B`;
+    if (value < 1024 * 1024) return `${(value / 1024).toFixed(1)} KB`;
+    return `${(value / (1024 * 1024)).toFixed(2)} MB`;
+  }
+
+  function syncPersistentControls(payload) {
+    if (!payload) return;
+    const enabled = Boolean(payload.enabled);
+    if (el.persistentBadge) {
+      el.persistentBadge.dataset.tone = enabled ? "ok" : "idle";
+      el.persistentBadge.textContent = enabled ? "Aktif" : "Nonaktif";
+    }
+    if (el.persistentToggle && !state.persistentDirty) {
+      el.persistentToggle.checked = enabled;
+    }
+    show(el.persistentNote, !enabled);
+    const storageId = payload.storage_id || "";
+    setText("[data-persistent-storage-id]", storageId ? `${storageId.slice(0, 12)}…` : "Belum dibuat");
+    const count = payload.file_count;
+    const sizeText = count == null && payload.size_bytes == null
+      ? "—"
+      : `${count ?? 0} file · ${formatBytes(payload.size_bytes || 0)}${payload.size_truncated ? " (parsial)" : ""}`;
+    setText("[data-persistent-size]", sizeText);
+    setText("[data-persistent-sync]", payload.last_sync_at ? formatDateTime(payload.last_sync_at) : "—");
+  }
+
+  function formatCountdown(totalSeconds) {
+    const seconds = Math.max(0, Math.floor(Number(totalSeconds) || 0));
+    const h = Math.floor(seconds / 3600);
+    const m = Math.floor((seconds % 3600) / 60);
+    const s = seconds % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return h > 0 ? `${h}:${pad(m)}:${pad(s)}` : `${pad(m)}:${pad(s)}`;
+  }
+
+  function tickCountdown() {
+    const current = session();
+    if (!current?.expires_at) {
+      if (el.countdown) el.countdown.textContent = "—";
+      return;
+    }
+    // Waktu tersisa dari expires_at versi server dikoreksi offset jam
+    // server terhadap jam browser saat payload diterima, sehingga refresh
+    // halaman atau jam perangkat yang meleset tidak mengubah countdown.
+    const expiresMs = new Date(current.expires_at).getTime();
+    if (Number.isNaN(expiresMs)) return;
+    const remaining = Math.max(0, (expiresMs - (Date.now() + state.serverOffsetMs)) / 1000);
+    const label = `${formatCountdown(remaining)} tersisa`;
+    if (el.countdown) el.countdown.textContent = current.active ? label : "Berakhir";
+    if (state.connection?.active) {
+      setText("[data-conn-remaining]", `${formatCountdown(remaining)} (${formatDuration(remaining)})`);
+    }
   }
 
   function syncSetupCallout(config) {
@@ -111,7 +292,9 @@
 
   function renderStatus(data) {
     state.status = data;
-    const updatedAt = parseDate(data.server_time);
+    const serverNow = parseDate(data.server_time);
+    if (serverNow) state.serverOffsetMs = serverNow.getTime() - Date.now();
+    const updatedAt = serverNow;
     setText(
       "[data-last-updated]",
       `Diperbarui ${updatedAt ? updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}`
@@ -140,6 +323,9 @@
     renderActivity(data.activity || []);
     renderRepository(data.config || {});
     renderSessionMeta(current, data.config || {});
+    syncRunControls(data);
+    syncPersistentControls(data.persistent || null);
+    tickCountdown();
 
     // Kegagalan sesi (termasuk provisioning yang gagal di background)
     // selalu muncul sebagai notifikasi, sekali per sesi+pesan.
@@ -276,7 +462,10 @@
     setText("[data-session-run]", current?.run_id ? `#${current.run_id}` : "—");
     setText("[data-session-started]", current ? formatDateTime(current.started_at) : "—");
     setText("[data-session-expires]", current ? formatDateTime(current.expires_at) : "—");
-    setText("[data-session-duration]", `${config.session_minutes || 350} menit`);
+    const durationText =
+      current?.duration_label || `${durationLabel(current?.duration_minutes || selectedDuration() || config.session_minutes || 350)}`;
+    setText("[data-session-duration]", durationText);
+    setText("[data-session-limit]", durationText);
 
     if (!el.meter) return;
     if (!current || !current.started_at || !current.expires_at) {
@@ -497,7 +686,7 @@
     // error, timeout) melewati finally yang memulihkan tombol dan
     // menampilkan pesan.
     state.busy = true;
-    const originalLabel = button?.dataset.label || button?.textContent || "";
+    const originalLabel = button?.dataset.label || button?.innerHTML || "";
     if (button) {
       button.dataset.label = originalLabel;
       button.textContent = "Memproses…";
@@ -507,22 +696,38 @@
     if (el.stopBtn) el.stopBtn.disabled = true;
     if (el.restartBtn) el.restartBtn.disabled = true;
 
+    const runSelection = {
+      duration_minutes: selectedDuration(),
+      auto_run_enabled: Boolean(selectedDuration() === AUTO_RUN_MINUTES && el.autoRunToggle?.checked),
+      persistent_enabled: Boolean(el.persistentToggle?.checked),
+    };
+    const runSummary =
+      action === "stop"
+        ? ""
+        : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
+          (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
+          (runSelection.persistent_enabled
+            ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
+            : " Penyimpanan data RDP nonaktif: data tersimpan tidak dipakai sesi ini.");
     try {
       const confirmed = await confirmAction({
         title:
           action === "start" ? "Mulai sesi RDP?" : action === "stop" ? "Hentikan sesi RDP?" : "Restart sesi RDP?",
         message:
           action === "start"
-            ? "Panel akan membuat repository privat, mengunggah proyek Kochengsdex, mengatur secrets, dan menjalankan workflow. Proses ini menggunakan kuota GitHub Actions Anda."
+            ? `Panel akan membuat repository privat, mengunggah proyek Kochengsdex, mengatur secrets, dan menjalankan workflow.${runSummary} Proses ini menggunakan kuota GitHub Actions Anda.`
             : action === "stop"
-              ? "Panel akan meminta GitHub membatalkan workflow. Status baru dinyatakan berhenti setelah GitHub mengonfirmasi."
-              : "Sesi aktif akan dihentikan terlebih dahulu, lalu workflow baru dijalankan. Restart hanya berhasil jika GitHub mengonfirmasi sesi lama berhenti.",
+              ? "Panel akan meminta GitHub membatalkan workflow dan menonaktifkan auto-run sesi ini. Status baru dinyatakan berhenti setelah GitHub mengonfirmasi."
+              : `Sesi aktif akan dihentikan terlebih dahulu, lalu workflow baru dijalankan.${runSummary} Restart hanya berhasil jika GitHub mengonfirmasi sesi lama berhenti.`,
         accept: action === "start" ? "Ya, mulai" : action === "stop" ? "Ya, hentikan" : "Ya, restart",
         danger: action === "stop",
       });
       if (!confirmed) return;
 
-      const data = await api(`/api/${action}`, { method: "POST" });
+      const data = await api(`/api/${action}`, {
+        method: "POST",
+        body: action === "stop" ? {} : runSelection,
+      });
       toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
       if (action === "stop" && data.confirmed) await loadConnectionAfterStop();
       await loadStatus(false);
@@ -532,10 +737,86 @@
     } finally {
       state.busy = false;
       if (button) {
-        button.textContent = button.dataset.label || originalLabel;
+        button.innerHTML = button.dataset.label || originalLabel;
         button.removeAttribute("aria-busy");
       }
+      if (action !== "stop") {
+        // Pilihan yang baru saja dijalankan kini menjadi milik sesi
+        // berjalan; polling berikutnya mengunci kontrol pada sesi aktif.
+        state.selectionTouched = false;
+      }
       if (state.status) renderStatus(state.status);
+    }
+  }
+
+  async function savePersistent(event) {
+    event.preventDefault();
+    if (!el.persistentToggle) return;
+    const enabled = Boolean(el.persistentToggle.checked);
+    const original = el.persistentSave?.innerHTML || "";
+    if (el.persistentSave) {
+      el.persistentSave.disabled = true;
+      el.persistentSave.textContent = "Menyimpan…";
+    }
+    try {
+      const data = await api("/api/persistent", { method: "POST", body: { enabled } });
+      state.persistentDirty = false;
+      syncPersistentControls(data.persistent);
+      toast(data.message || "Pengaturan penyimpanan data disimpan.", "success");
+      await loadStatus(false);
+    } catch (error) {
+      state.persistentDirty = false;
+      toast(error.message || "Pengaturan penyimpanan data gagal disimpan.", "error");
+    } finally {
+      if (el.persistentSave) {
+        el.persistentSave.disabled = false;
+        el.persistentSave.innerHTML = original;
+      }
+    }
+  }
+
+  async function refreshPersistentSize() {
+    if (el.persistentRefresh) el.persistentRefresh.disabled = true;
+    try {
+      const data = await api("/api/persistent?refresh=1");
+      syncPersistentControls(data.persistent);
+      toast("Ukuran data tersimpan diperbarui dari repository.", "success");
+    } catch (error) {
+      toast(error.message || "Ukuran data tersimpan gagal diperbarui.", "error");
+    } finally {
+      if (el.persistentRefresh) el.persistentRefresh.disabled = false;
+    }
+  }
+
+  async function resetPersistent(event) {
+    event.preventDefault();
+    const confirmed = await confirmAction({
+      title: "Reset data RDP tersimpan?",
+      message:
+        "Seluruh file di persistent-data/ pada repository Anda akan dihapus secara permanen dan tidak dapat dikembalikan. Data pengguna lain tidak terpengaruh.",
+      accept: "Ya, reset permanen",
+      danger: true,
+    });
+    if (!confirmed) return;
+    const original = el.resetButton?.innerHTML || "";
+    if (el.resetButton) {
+      el.resetButton.disabled = true;
+      el.resetButton.textContent = "Mereset…";
+    }
+    try {
+      const data = await api("/api/persistent/reset", { method: "POST", body: { confirm: true } });
+      if (el.resetConfirm) el.resetConfirm.checked = false;
+      if (el.resetButton) el.resetButton.disabled = true;
+      syncPersistentControls(data.persistent);
+      toast(data.message || "Data RDP tersimpan berhasil direset.", "success");
+      await loadStatus(false);
+    } catch (error) {
+      toast(error.message || "Reset data RDP gagal.", "error");
+    } finally {
+      if (el.resetButton) {
+        el.resetButton.innerHTML = original;
+        el.resetButton.disabled = !el.resetConfirm?.checked;
+      }
     }
   }
 
@@ -635,9 +916,40 @@
     document.querySelectorAll("[data-action-form]").forEach((actionForm) => {
       actionForm.addEventListener("submit", (event) => {
         event.preventDefault();
-        runAction(actionForm.dataset.actionForm, actionForm.querySelector('button[type="submit"]'));
+        // Satu form launch berisi START/STOP/RESTART (formaction native);
+        // aksi ditentukan tombol penekan (submitter), dengan fallback
+        // tombol start untuk browser lama tanpa event.submitter.
+        const button = event.submitter || actionForm.querySelector('button[data-action="start"]');
+        const action = button?.dataset.action || actionForm.dataset.actionForm || "start";
+        runAction(action, button);
       });
     });
+
+    el.durationOptions.forEach((input) => {
+      input.addEventListener("change", () => {
+        state.selectionTouched = true;
+        syncDurationChrome();
+      });
+    });
+    el.autoRunToggle?.addEventListener("change", () => {
+      state.selectionTouched = true;
+      syncAutoRunStatus();
+    });
+    el.persistentToggle?.addEventListener("change", () => {
+      state.persistentDirty = true;
+      const enabled = Boolean(el.persistentToggle.checked);
+      if (el.persistentBadge) {
+        el.persistentBadge.dataset.tone = enabled ? "ok" : "idle";
+        el.persistentBadge.textContent = enabled ? "Aktif" : "Nonaktif";
+      }
+      show(el.persistentNote, !enabled);
+    });
+    el.persistentForm?.addEventListener("submit", savePersistent);
+    el.persistentRefresh?.addEventListener("click", refreshPersistentSize);
+    el.resetConfirm?.addEventListener("change", () => {
+      if (el.resetButton) el.resetButton.disabled = !el.resetConfirm.checked;
+    });
+    el.resetForm?.addEventListener("submit", resetPersistent);
     el.logPause?.addEventListener("click", () => {
       // Pause hanya membekukan tampilan log di browser ini. Workflow di
       // GitHub tidak pernah diberi perintah berhenti dari tombol ini.
@@ -688,11 +1000,15 @@
       loadLogs(false);
     });
 
-    state.ticking = window.setInterval(() => {
-      if (state.connection?.active && el.connPassword) {
-        setText("[data-conn-remaining]", formatDuration(Math.max(0, (new Date(state.connection.expires_at).getTime() - Date.now()) / 1000)));
-      }
-    }, 1000);
+    state.ticking = window.setInterval(tickCountdown, 1000);
+    syncDurationChrome();
+    // Badge/note awal mengikuti checkbox hasil render server; teks ukuran
+    // server tidak disentuh sampai payload status pertama tiba.
+    if (el.persistentBadge && el.persistentToggle) {
+      el.persistentBadge.dataset.tone = el.persistentToggle.checked ? "ok" : "idle";
+      el.persistentBadge.textContent = el.persistentToggle.checked ? "Aktif" : "Nonaktif";
+    }
+    show(el.persistentNote, !el.persistentToggle?.checked);
   }
 
   // Adopsi password yang sudah dirender server (sesi aktif) sebagai state

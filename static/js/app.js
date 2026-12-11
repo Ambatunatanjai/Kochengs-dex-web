@@ -206,6 +206,7 @@
     if (!session) return "idle";
     if (session.active) return "active";
     if (session.error || ["failure", "startup_failure"].includes(session.conclusion)) return "error";
+    if (session.status === "expired") return "warn";
     if (session.status === "completed") {
       return session.conclusion === "cancelled" ? "idle" : "ok";
     }

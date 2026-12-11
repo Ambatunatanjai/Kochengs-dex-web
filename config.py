@@ -104,6 +104,37 @@ class Config:
     DEFAULT_SESSION_MINUTES = env_int("DEFAULT_SESSION_MINUTES", 350)
     MIN_SESSION_MINUTES = 5
     MAX_SESSION_MINUTES = 355
+    # Preset durasi yang boleh dipilih sebelum RUN (divalidasi ulang di
+    # backend; nilai di luar daftar ini ditolak bila dikirim klien).
+    ALLOWED_SESSION_MINUTES = (10, 20, 60, 120, 180, 240, 300, 360)
+    AUTO_RUN_SESSION_MINUTES = 360
+    # Batas keras satu job GitHub-hosted runner (timeout-minutes workflow).
+    RDP_JOB_TIMEOUT_MINUTES = 360
+
+    # --- Auto-run / scheduler backend -------------------------------------
+    # Scheduler adalah thread daemon di proses server (bukan timer browser):
+    # ia membaca jadwal dari database sehingga tetap berjalan setelah
+    # browser ditutup dan pulih otomatis setelah aplikasi restart. Klaim
+    # pekerjaan memakai UPDATE atomik di DB, aman untuk multi-worker.
+    AUTO_RUN_SCHEDULER_ENABLED = env_bool("AUTO_RUN_SCHEDULER_ENABLED", True)
+    SCHEDULER_INTERVAL_SECONDS = env_int("SCHEDULER_INTERVAL_SECONDS", 15)
+    AUTO_RUN_MAX_ATTEMPTS = env_int("AUTO_RUN_MAX_ATTEMPTS", 3)
+    AUTO_RUN_RETRY_BACKOFF_SECONDS = env_int("AUTO_RUN_RETRY_BACKOFF_SECONDS", 60)
+    AUTO_RUN_STOP_TIMEOUT_SECONDS = env_int("AUTO_RUN_STOP_TIMEOUT_SECONDS", 90)
+    AUTO_RUN_STOP_POLL_SECONDS = env_int("AUTO_RUN_STOP_POLL_SECONDS", 3)
+    # Batas panjang rantai restart otomatis berturut-turut per sesi awal
+    # (0 = tanpa batas yang dikonfigurasi operator). Default 24 siklus
+    # (~6 hari pada sesi 6 jam) mencegah loop tanpa akhir.
+    AUTO_RUN_MAX_RESTARTS = env_int("AUTO_RUN_MAX_RESTARTS", 24)
+
+    # --- Persistent RDP storage -------------------------------------------
+    # Runner GitHub ephemeral tidak memiliki disk persisten; data kerja
+    # disimpan sebagai file di folder persistent-data/ pada repository
+    # milik pengguna sendiri (di-restore sebelum sesi siap, di-snapshot
+    # berkala selama sesi berjalan).
+    PERSISTENT_DIR = "persistent-data"
+    PERSISTENT_MAX_MB = env_int("PERSISTENT_MAX_MB", 100)
+    PERSISTENT_SYNC_MINUTES = env_int("PERSISTENT_SYNC_MINUTES", 5)
     DEFAULT_RDP_USER = "Kocheng"
     RDP_WORKFLOW_FILE = "kochengsdex-rdp.yml"
     RDP_WORKFLOW_NAME = "Kochengsdex RDP Session"

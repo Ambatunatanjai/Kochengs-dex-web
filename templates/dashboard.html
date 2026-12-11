@@ -82,7 +82,11 @@
     <div class="control-meta">
       <div>
         <span>Durasi sesi</span>
-        <strong data-session-duration>{{ config.session_minutes or default_session_minutes }} menit</strong>
+        <strong data-session-duration>{{ session.duration_label if session and session.duration_minutes else (config.session_minutes or default_session_minutes) ~ ' menit' }}</strong>
+      </div>
+      <div>
+        <span>Sisa waktu sesi</span>
+        <strong class="session-countdown" data-session-countdown>—</strong>
       </div>
       <div>
         <span>Workflow</span>
@@ -109,26 +113,43 @@
       {% endfor %}
     </div>
 
-    <div class="control-actions">
-      <form method="post" action="{{ url_for('dashboard.dashboard_start') }}" data-action-form="start" class="action-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-primary btn-lg" type="submit" data-action="start">
+    <form method="post" action="{{ url_for('dashboard.dashboard_start') }}" data-action-form="start" class="launch-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <div class="run-choice">
+        <div class="run-choice-head">
+          <span class="run-choice-label">Session Duration — masa aktif sebelum RUN</span>
+          <strong data-duration-selected>{{ selected_duration_minutes }} menit</strong>
+        </div>
+        <div class="duration-options" role="radiogroup" aria-label="Pilihan masa aktif sesi (menit)">
+          {% for duration in durations %}
+          <label class="duration-option">
+            <input type="radio" name="duration_minutes" value="{{ duration.minutes }}" data-duration-option {% if duration.minutes == selected_duration_minutes %}checked{% endif %}>
+            <span>{{ duration.label }}</span>
+          </label>
+          {% endfor %}
+        </div>
+        <p class="inline-hint" data-duration-hint>Durasi dihitung dari waktu server sejak RDP dijalankan, tersimpan di backend, dan sesi berhenti otomatis saat habis — termasuk setelah halaman dimuat ulang.</p>
+        <label class="checkbox-field run-auto-run">
+          <input type="checkbox" name="auto_run_enabled" value="1" data-auto-run-toggle disabled>
+          <span>
+            <strong>Auto-run setelah 6 jam</strong>
+            <span data-auto-run-status>Auto-run Disabled — hanya tersedia untuk durasi 6 jam.</span>
+          </span>
+        </label>
+        <p class="inline-hint">Bila aktif pada durasi 6 jam, backend menjalankan RDP kembali otomatis setelah masa aktif berakhir (bekerja juga saat browser ditutup), setelah sesi sebelumnya terkonfirmasi berhenti.</p>
+      </div>
+      <div class="control-actions">
+        <button class="btn btn-primary btn-lg" type="submit" formaction="{{ url_for('dashboard.dashboard_start') }}" data-action="start">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
           START RDP
         </button>
-      </form>
-      <form method="post" action="{{ url_for('dashboard.dashboard_stop') }}" data-action-form="stop" class="action-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-ghost" type="submit" data-action="stop">STOP RDP</button>
-      </form>
-      <form method="post" action="{{ url_for('dashboard.dashboard_restart') }}" data-action-form="restart" class="action-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-        <button class="btn btn-ghost" type="submit" data-action="restart">RESTART</button>
-      </form>
-      <a class="btn btn-link" data-workflow-link href="{{ session.workflow_url if session and session.workflow_url else (config.repo_url ~ '/actions') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer" {% if not session or not session.workflow_url %}hidden{% endif %}>
-        Lihat workflow
-      </a>
-    </div>
+        <button class="btn btn-ghost" type="submit" formaction="{{ url_for('dashboard.dashboard_stop') }}" data-action="stop">STOP RDP</button>
+        <button class="btn btn-ghost" type="submit" formaction="{{ url_for('dashboard.dashboard_restart') }}" data-action="restart">RESTART</button>
+        <a class="btn btn-link" data-workflow-link href="{{ session.workflow_url if session and session.workflow_url else (config.repo_url ~ '/actions') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer" {% if not session or not session.workflow_url %}hidden{% endif %}>
+          Lihat workflow
+        </a>
+      </div>
+    </form>
     <p class="inline-hint" data-action-hint>START memerlukan konfigurasi yang valid. STOP menunggu konfirmasi GitHub sebelum dinyatakan berhenti.</p>
   </article>
 
@@ -206,12 +227,65 @@
       <div><dt>Run ID</dt><dd data-session-run>{{ session.run_id if session and session.run_id else '—' }}</dd></div>
       <div><dt>Dimulai</dt><dd data-session-started>{{ session.started_at|human_dt if session else '—' }}</dd></div>
       <div><dt>Berakhir</dt><dd data-session-expires>{{ session.expires_at|human_dt if session else '—' }}</dd></div>
-      <div><dt>Batas</dt><dd>{{ config.session_minutes or default_session_minutes }} menit</dd></div>
+      <div><dt>Batas</dt><dd data-session-limit>{{ session.duration_label if session and session.duration_minutes else (config.session_minutes or default_session_minutes) ~ ' menit' }}</dd></div>
     </dl>
     <div class="session-meter" aria-hidden="true">
       <span data-session-meter></span>
     </div>
     <p class="inline-hint">Runner GitHub bersifat sementara. Sesi berakhir otomatis saat batas waktu tercapai.</p>
+  </article>
+
+  <article class="card persistent-card" id="persistent-data">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Simpan Data RDP</span>
+        <h2>Penyimpanan data persisten</h2>
+      </div>
+      <span class="badge" data-persistent-badge data-tone="{{ 'ok' if persistent.enabled else 'idle' }}">{{ 'Aktif' if persistent.enabled else 'Nonaktif' }}</span>
+    </div>
+    <p class="control-note">
+      Data kerja RDP (folder <span class="mono">C:\KochengsdexData</span>, Desktop, dan Documents) disimpan di
+      <span class="mono" data-persistent-dir>persistent-data/</span> pada repository GitHub pribadi Anda sendiri —
+      di-restore sebelum sesi siap dipakai dan di-snapshot berkala selama sesi berjalan. Karena melekat pada
+      repository dan akun Anda, data tetap tersedia meskipun alamat IP sesi baru berbeda.
+      <span data-persistent-limit>Batas {{ persistent.max_mb }} MB.</span>
+    </p>
+    <form method="post" action="{{ url_for('dashboard.dashboard_persistent_native') }}" data-persistent-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="checkbox-field">
+        <input type="checkbox" name="persistent_enabled" value="1" data-persistent-toggle {% if persistent.enabled %}checked{% endif %}>
+        <span>
+          <strong>Aktifkan penyimpanan data</strong>
+          <span>Data disimpan di repository Anda dan dipakai kembali pada sesi berikutnya.</span>
+        </span>
+      </label>
+      <p class="alert alert-warning" data-persistent-note{% if persistent.enabled %} hidden{% endif %}>
+        Penyimpanan sedang nonaktif: data lama tidak dipakai pada sesi berikutnya, tetapi tidak dihapus.
+        Aktifkan kembali kapan saja untuk memakainya lagi.
+      </p>
+      <div class="persistent-meta">
+        <div><span>ID penyimpanan</span><strong class="mono" data-persistent-storage-id>{{ persistent.storage_id|truncate(12, true, '…') if persistent.storage_id else 'Belum dibuat' }}</strong></div>
+        <div><span>Data tersimpan</span><strong data-persistent-size>{{ persistent.file_count if persistent.file_count is not none else '—' }} file{% if persistent.size_bytes is not none %} · {{ (persistent.size_bytes / 1048576)|round(2) }} MB{% endif %}</strong></div>
+        <div><span>Terakhir diperbarui</span><strong data-persistent-sync>{{ persistent.last_sync_at|human_dt if persistent.last_sync_at else '—' }}</strong></div>
+      </div>
+      <div class="form-row persistent-actions">
+        <button class="btn btn-primary" type="submit" data-persistent-save>Simpan pengaturan penyimpanan</button>
+        <button class="btn btn-ghost" type="button" data-persistent-refresh>Perbarui ukuran dari repository</button>
+        <span class="inline-hint" data-persistent-apply-note></span>
+      </div>
+    </form>
+    <div class="persistent-reset">
+      <h3>Reset data tersimpan</h3>
+      <p class="control-note">Menghapus <strong>seluruh</strong> data di <span class="mono">persistent-data/</span> milik Anda secara permanen dari repository. Tindakan ini tidak dapat dibatalkan dan tidak memengaruhi data pengguna lain.</p>
+      <form method="post" action="{{ url_for('dashboard.dashboard_persistent_reset_native') }}" data-persistent-reset-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="checkbox-field inline">
+          <input type="checkbox" name="confirm" value="1" data-reset-confirm>
+          <span>Saya memahami seluruh data RDP tersimpan akan dihapus secara permanen</span>
+        </label>
+        <button class="btn btn-danger" type="submit" data-persistent-reset disabled>Reset Data RDP</button>
+      </form>
+    </div>
   </article>
 </section>
 

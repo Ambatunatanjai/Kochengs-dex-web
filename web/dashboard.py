@@ -109,6 +109,9 @@ def dashboard():
         session=status["session"],
         phases=status["phases"],
         activity=status["activity"],
+        durations=rdp.allowed_durations_payload(),
+        selected_duration_minutes=rdp.default_duration_minutes(g.user["id"]),
+        persistent=status.get("persistent") or rdp.persistent_payload(g.user["id"]),
         logs=logs_payload,
         connection_password=connection_password,
         active_page="dashboard",
@@ -237,6 +240,22 @@ def settings_test_tailscale():
     return _native_validation_flash("tailscale")
 
 
+def _selection_from_form() -> dict[str, Any] | None:
+    """Pilihan RUN dari form native; None bila form tidak mengirim pilihan."""
+    if not any(key in request.form for key in ("duration_minutes", "auto_run_enabled", "persistent_enabled")):
+        return None
+    selection = {
+        "duration_minutes": request.form.get("duration_minutes", ""),
+        "auto_run_enabled": request.form.get("auto_run_enabled", ""),
+    }
+    # Persistent hanya dikirim bila memang ada kontrolnya pada form yang
+    # dikirim, agar form launch native tidak mematikan penyimpanan secara
+    # tak sengaja (checkbox yang tidak tercentang memang tidak terkirim).
+    if "persistent_enabled" in request.form:
+        selection["persistent_enabled"] = request.form.get("persistent_enabled", "")
+    return selection
+
+
 def _native_dashboard_action(action: str):
     """START/STOP/RESTART jalur native tanpa JavaScript (PRG + flash)."""
     try:
@@ -248,7 +267,7 @@ def _native_dashboard_action(action: str):
                 "success" if result.get("confirmed") else "warning",
             )
         elif action == "restart":
-            session = rdp.restart_session(app_object, g.user)
+            session = rdp.restart_session(app_object, g.user, _selection_from_form())
             flash(
                 "Workflow RDP dijalankan."
                 if session.get("run_id")
@@ -256,7 +275,7 @@ def _native_dashboard_action(action: str):
                 "success",
             )
         else:
-            session = rdp.start_session(app_object, g.user)
+            session = rdp.start_session(app_object, g.user, _selection_from_form() or {})
             flash(
                 "Workflow RDP dijalankan."
                 if session.get("run_id")
@@ -293,6 +312,44 @@ def dashboard_stop():
 @limiter.limit("6 per minute")
 def dashboard_restart():
     return _native_dashboard_action("restart")
+
+
+@bp.post("/dashboard/persistent")
+@security.login_required
+@limiter.limit("20 per minute")
+def dashboard_persistent_native():
+    """Toggle persistent storage jalur native (checkbox form tanpa JS)."""
+    try:
+        payload = rdp.set_persistent_enabled(g.user["id"], "persistent_enabled" in request.form)
+        flash(
+            "Penyimpanan data RDP aktif untuk sesi berikutnya."
+            if payload["enabled"]
+            else "Penyimpanan data RDP nonaktif. Data tersimpan sebelumnya tidak dihapus dan tidak dipakai pada sesi berikutnya.",
+            "success",
+        )
+    except rdp.ConfigError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("dashboard.dashboard", _anchor="persistent-data"))
+
+
+@bp.post("/dashboard/persistent/reset")
+@security.login_required
+@limiter.limit("5 per minute")
+def dashboard_persistent_reset_native():
+    """Reset persistent data jalur native; wajib checkbox konfirmasi."""
+    try:
+        if request.form.get("confirm") not in {"1", "on", "true"}:
+            raise rdp.ConfigError("Centang konfirmasi terlebih dahulu untuk mereset data RDP tersimpan.")
+        result = rdp.reset_persistent_data(g.user["id"])
+        flash(
+            f"Data RDP tersimpan berhasil direset ({result['deleted_files']} file dihapus permanen).",
+            "success",
+        )
+    except (rdp.ConfigError, rdp.ActiveSessionError) as exc:
+        flash(str(exc), "error")
+    except GitHubError as exc:
+        flash(f"Reset data gagal: {exc}", "error")
+    return redirect(url_for("dashboard.dashboard", _anchor="persistent-data"))
 
 
 @bp.get("/monitor")
@@ -540,7 +597,7 @@ def delete_config():
 @api_errors
 def start_rdp():
     app_object = current_app._get_current_object()
-    session_row = rdp.start_session(app_object, g.user)
+    session_row = rdp.start_session(app_object, g.user, _payload())
     security.audit("rdp_start", f"run={session_row.get('run_id')}")
     return (
         jsonify(
@@ -573,7 +630,24 @@ def stop_rdp():
 @api_errors
 def restart_rdp():
     app_object = current_app._get_current_object()
-    session_row = rdp.restart_session(app_object, g.user)
+    data = _payload()
+    # Body kosong dari klien lama: pertahankan pilihan sesi sebelumnya.
+    selection = (
+        data
+        if any(
+            key in data
+            for key in (
+                "duration_minutes",
+                "session_minutes",
+                "auto_run_enabled",
+                "auto_run",
+                "persistent_enabled",
+                "persistent",
+            )
+        )
+        else None
+    )
+    session_row = rdp.restart_session(app_object, g.user, selection)
     security.audit("rdp_restart", f"run={session_row.get('run_id')}")
     return (
         jsonify(
@@ -584,6 +658,84 @@ def restart_rdp():
             }
         ),
         202,
+    )
+
+
+@bp.post("/api/auto-run")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def set_auto_run():
+    data = _payload()
+    raw = data.get("enabled", data.get("auto_run_enabled", data.get("auto_run")))
+    if raw is None:
+        raise rdp.ConfigError("Status auto-run tidak dikirim.")
+    enabled = str(raw).strip().lower() in {"1", "true", "on", "yes"} if not isinstance(raw, bool) else raw
+    session = rdp.set_auto_run(g.user["id"], enabled)
+    return jsonify(
+        {
+            "ok": True,
+            "session": session,
+            "message": (
+                "Auto-run aktif. Sesi 6 jam akan dijalankan kembali otomatis setelah kedaluwarsa."
+                if enabled
+                else "Auto-run dinonaktifkan."
+            ),
+        }
+    )
+
+
+@bp.get("/api/persistent")
+@security.login_required
+@limiter.limit("60 per minute")
+@api_errors
+def get_persistent():
+    if request.args.get("refresh") == "1":
+        return jsonify({"ok": True, "persistent": rdp.refresh_persistent_size(g.user["id"])})
+    return jsonify({"ok": True, "persistent": rdp.persistent_payload(g.user["id"])})
+
+
+@bp.post("/api/persistent")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def set_persistent():
+    data = _payload()
+    raw = data.get("enabled", data.get("persistent_enabled", data.get("persistent")))
+    if raw is None:
+        raise rdp.ConfigError("Status penyimpanan data tidak dikirim.")
+    enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
+    payload = rdp.set_persistent_enabled(g.user["id"], enabled)
+    return jsonify(
+        {
+            "ok": True,
+            "persistent": payload,
+            "message": (
+                "Penyimpanan data RDP aktif untuk sesi berikutnya."
+                if enabled
+                else "Penyimpanan data RDP nonaktif. Data tersimpan sebelumnya tetap dipertahankan dan tidak dipakai pada sesi berikutnya."
+            ),
+        }
+    )
+
+
+@bp.post("/api/persistent/reset")
+@security.login_required
+@limiter.limit("5 per minute")
+@api_errors
+def reset_persistent():
+    data = _payload()
+    confirmed = data.get("confirm")
+    if confirmed is not True and str(confirmed or "").strip().lower() not in {"1", "true", "on", "yes"}:
+        raise rdp.ConfigError("Reset data RDP memerlukan konfirmasi eksplisit.")
+    result = rdp.reset_persistent_data(g.user["id"])
+    return jsonify(
+        {
+            "ok": True,
+            "deleted_files": result["deleted_files"],
+            "persistent": result["persistent"],
+            "message": f"Data RDP tersimpan berhasil direset ({result['deleted_files']} file dihapus permanen).",
+        }
     )
 
 
