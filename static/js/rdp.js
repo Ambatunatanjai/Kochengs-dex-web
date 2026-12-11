@@ -112,13 +112,15 @@
         ? "Perubahan penyimpanan berlaku pada sesi berikutnya (sesi berjalan tidak berubah)."
         : "";
     }
-    if (state.prefsTouched) return;
-    const wantedMode = config.preferred_connection_mode;
-    if (wantedMode) {
-      document.querySelectorAll("[data-connection-mode-input]").forEach((input) => {
-        input.checked = input.value === wantedMode;
-      });
+    // Metode koneksi hanya dipilih di Settings; di sini cukup tampilkan
+    // mode tersimpan yang akan dipakai START berikutnya (info read-only).
+    const prefMode = config.preferred_connection_mode;
+    const prefBadge = document.querySelector("[data-pref-mode-badge]");
+    if (prefBadge && prefMode) {
+      prefBadge.textContent = prefMode === "gateway" ? "Public VPS Gateway" : "Tailscale";
+      prefBadge.dataset.tone = prefMode === "gateway" ? "idle" : "ok";
     }
+    if (state.prefsTouched) return;
     const wanted = config.preferred_duration_minutes;
     if (el.select && wanted && Array.from(el.select.options).some((o) => Number(o.value) === Number(wanted))) {
       el.select.value = String(wanted);
@@ -203,6 +205,8 @@
     show(el.connEmpty, false);
     const isGateway = data.connection_mode === "gateway";
     setText("[data-conn-ip-label]", isGateway ? "IP VPS (Gateway)" : "Tailscale IP");
+    const connModeBadge = document.querySelector("[data-conn-mode]");
+    if (connModeBadge) connModeBadge.dataset.tone = isGateway ? "idle" : "ok";
     setText("[data-conn-mode]", data.connection_mode_label || (isGateway ? "Public VPS Gateway" : "Tailscale"));
     document.querySelectorAll("[data-gateway-field]").forEach((node) => {
       node.hidden = !isGateway;
@@ -324,7 +328,6 @@
         body: {
           duration_minutes: el.select ? Number(el.select.value) : null,
           auto_run_enabled: Boolean(el.autoToggle?.checked),
-          connection_mode: document.querySelector("[data-connection-mode-input]:checked")?.value || null,
         },
       });
       state.prefsTouched = false;

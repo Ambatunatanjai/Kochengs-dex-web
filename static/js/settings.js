@@ -107,6 +107,25 @@
   generateInput?.addEventListener("change", syncGenerateState);
   syncGenerateState();
 
+  // Kartu metode koneksi (satu-satunya lokasi pemilihan mode): badge
+  // status pada kepala section mengikuti pilihan yang belum disimpan;
+  // hint Tailscale meredup pada mode gateway karena tidak wajib.
+  const modeBadge = document.querySelector("[data-current-mode-badge]");
+  const tsHint = document.querySelector("[data-ts-mode-hint]");
+  function syncModeCards() {
+    const selected = form.querySelector("[data-connection-mode-input]:checked");
+    const isGateway = selected?.value === "gateway";
+    if (modeBadge) {
+      modeBadge.textContent = isGateway ? "Public VPS Gateway" : "Tailscale";
+      modeBadge.dataset.tone = isGateway ? "idle" : "ok";
+    }
+    if (tsHint) tsHint.style.opacity = isGateway ? "0.72" : "1";
+  }
+  form.querySelectorAll("[data-connection-mode-input]").forEach((input) => {
+    input.addEventListener("change", syncModeCards);
+  });
+  syncModeCards();
+
   repoInput?.addEventListener("input", () => {
     if (repoPreview) {
       const login = repoPreview.textContent.split("/")[0] || "";

@@ -26,7 +26,6 @@
     autoRevealedFor: null,
     serverOffsetMs: 0,
     selectionTouched: false,
-    modeTouched: false,
     persistentDirty: false,
     countdownTarget: null,
   };
@@ -210,14 +209,15 @@
       setText("[data-run-duration]", runDurationText + (!active && config.preferred_auto_run_enabled ? " + auto-run" : ""));
       setText("[data-run-duration-summary]", current?.duration_label || config.preferred_duration_label || runDurationText);
     }
+    // Metode koneksi hanya dipilih di Settings (satu lokasi). Halaman ini
+    // hanya menampilkan mode tersimpan/sesi aktif sebagai info; START
+    // mengirim body kosong agar backend memakai preferensi tersimpan.
     const modeNow = current?.connection_mode || config.preferred_connection_mode || "tailscale";
-    setText("[data-run-mode-label]", modeNow === "gateway" ? "Public VPS Gateway" : "Tailscale");
-    if (!state.modeTouched) {
-      document.querySelectorAll("[data-run-mode-input]").forEach((input) => {
-        input.checked = input.value === modeNow;
-        input.disabled = active || (input.value === "gateway" && !data.gateway?.configured && config.gateway && !config.gateway.configured);
-      });
-    }
+    const modeLabel = modeNow === "gateway" ? "Public VPS Gateway" : "Tailscale";
+    setText("[data-run-mode-label]", modeLabel);
+    setText("[data-run-mode-summary]", modeLabel);
+    const runModeBadge = document.querySelector("[data-run-mode-label]");
+    if (runModeBadge) runModeBadge.dataset.tone = modeNow === "gateway" ? "idle" : "ok";
     if (el.persistentApplyNote) {
       el.persistentApplyNote.textContent = active
         ? "Perubahan penyimpanan berlaku pada sesi berikutnya (sesi berjalan tidak berubah)."
@@ -561,6 +561,8 @@
 
     const isGateway = data.connection_mode === "gateway";
     setText("[data-conn-ip-label]", isGateway ? "IP VPS (Gateway)" : "Tailscale IP");
+    const connModeBadge = document.querySelector("[data-conn-mode]");
+    if (connModeBadge) connModeBadge.dataset.tone = isGateway ? "idle" : "ok";
     setText("[data-conn-mode]", data.connection_mode === "gateway" ? "Public VPS Gateway" : "Tailscale");
     setText("[data-gw-endpoint]", data.endpoint || (data.ip && data.port ? `${data.ip}:${data.port}` : "—"));
     document.querySelectorAll("[data-gateway-field]").forEach((node) => {
@@ -729,21 +731,14 @@
       duration_minutes: selectedDuration(),
       auto_run_enabled: Boolean(selectedDuration() === AUTO_RUN_MINUTES && el.autoRunToggle?.checked),
       persistent_enabled: Boolean(el.persistentToggle?.checked),
-      connection_mode: document.querySelector("[data-run-mode-input]:checked")?.value || null,
     };
     const hasRunControls = el.durationOptions.length > 0;
-    const modeSummary =
-      action === "stop" || !runSelection.connection_mode
-        ? ""
-        : runSelection.connection_mode === "gateway"
-          ? " Metode: Public VPS Gateway (tanpa Tailscale)."
-          : " Metode: Tailscale (Recommended).";
     const runSummary =
       action === "stop"
         ? ""
         : !hasRunControls
-          ? ` Durasi dan auto-run mengikuti pengaturan tersimpan di halaman RDP.${modeSummary}`
-          : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.${modeSummary}` +
+          ? " Durasi, auto-run, dan metode koneksi mengikuti pengaturan tersimpan (metode diatur di Settings)."
+          : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
             (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
             (runSelection.persistent_enabled
               ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
@@ -763,15 +758,11 @@
       });
       if (!confirmed) return;
 
-      // Halaman Kontrol tidak memuat pemilih durasi: body kosong membuat
-      // backend memakai preferensi tersimpan dari halaman RDP. Metode
-      // koneksi dari halaman ini selalu dikirim eksplisit bila dipilih.
+      // Halaman Kontrol tidak memuat pemilih durasi/metode: body kosong
+      // membuat backend memakai preferensi tersimpan (metode koneksi
+      // dipilih sekali di Settings — satu sumber kebenaran di backend).
       const hasRunControls = el.durationOptions.length > 0;
-      const controlBody = hasRunControls
-        ? runSelection
-        : runSelection.connection_mode
-          ? { connection_mode: runSelection.connection_mode }
-          : {};
+      const controlBody = hasRunControls ? runSelection : {};
       const data = await api(`/api/${action}`, {
         method: "POST",
         body: action === "stop" ? {} : controlBody,
@@ -979,12 +970,7 @@
         syncDurationChrome();
       });
     });
-    document.querySelectorAll("[data-run-mode-input]").forEach((input) => {
-      input.addEventListener("change", () => {
-        state.modeTouched = true;
-        setText("[data-run-mode-label]", input.checked && input.value === "gateway" ? "Public VPS Gateway" : "Tailscale");
-      });
-    });
+    // (Tidak ada pemilih metode di halaman ini — metode diatur di Settings.)
     el.autoRunToggle?.addEventListener("change", () => {
       state.selectionTouched = true;
       syncAutoRunStatus();

@@ -45,7 +45,10 @@
     setText("[data-session-status]", session ? session.status_label : "Belum ada sesi");
     setText("[data-conn-ip]", session?.ip || "—");
     setText("[data-conn-ip-label]", session?.connection_mode === "gateway" ? "IP VPS (Gateway)" : "IP Tailscale");
-    setText("[data-conn-mode]", session?.connection_mode_label || (session?.connection_mode === "gateway" ? "Public VPS Gateway" : session ? "Tailscale" : "—"));
+    const modeBadge = document.querySelector("[data-conn-mode]");
+    const effectiveMode = session?.connection_mode || data.config?.preferred_connection_mode;
+    if (modeBadge) modeBadge.dataset.tone = effectiveMode === "gateway" ? "idle" : "ok";
+    setText("[data-conn-mode]", session?.connection_mode_label || (effectiveMode === "gateway" ? "Public VPS Gateway" : effectiveMode ? "Tailscale" : "—"));
     setText(
       "[data-gw-endpoint]",
       session?.connection_mode === "gateway" && session?.gateway_public_host && session?.gateway_port

@@ -89,10 +89,54 @@
     </details>
   </section>
 
+  <section class="card form-section" id="connection-mode">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">02 · Metode Koneksi</span>
+        <h2>Mode koneksi RDP</h2>
+        <p class="card-sub">Dipilih sekali di sini dan dipakai untuk semua START, RESTART, dan auto-run berikutnya.</p>
+      </div>
+      <span class="badge" data-tone="{{ 'idle' if config.preferred_connection_mode == 'gateway' else 'ok' }}" data-current-mode-badge>{{ 'Public VPS Gateway' if config.preferred_connection_mode == 'gateway' else 'Tailscale' }}</span>
+    </div>
+
+    <div class="mode-cards" role="radiogroup" aria-label="Metode koneksi RDP">
+      <label class="mode-card">
+        <input type="radio" name="connection_mode" value="tailscale" data-connection-mode-input {% if config.preferred_connection_mode != 'gateway' %}checked{% endif %}>
+        <span class="mode-card-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3l7 3v5c0 4.6-3 7.6-7 9-4-1.4-7-4.4-7-9V6l7-3z"/><path d="M9 12l2 2 4-4"/></svg>
+        </span>
+        <span class="mode-card-body">
+          <span class="mode-card-title">Tailscale <span class="badge" data-tone="ok">Recommended</span></span>
+          <span class="mode-card-desc">Koneksi privat terenkripsi melalui tailnet Anda. Desktop tidak pernah terbuka ke internet publik.</span>
+          <span class="mode-card-meta">Membutuhkan Tailscale Auth Key di bawah</span>
+        </span>
+        <span class="mode-card-check" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>
+        </span>
+      </label>
+
+      <label class="mode-card">
+        <input type="radio" name="connection_mode" value="gateway" data-connection-mode-input {% if config.preferred_connection_mode == 'gateway' %}checked{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>
+        <span class="mode-card-icon" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><path d="M3 12h18"/><path d="M12 3c2.5 2.6 3.8 5.7 3.8 9s-1.3 6.4-3.8 9c-2.5-2.6-3.8-5.7-3.8-9S9.5 5.6 12 3z"/></svg>
+        </span>
+        <span class="mode-card-body">
+          <span class="mode-card-title">Public VPS Gateway <span class="badge" data-tone="idle">No Tailscale</span></span>
+          <span class="mode-card-desc">Koneksi melalui IP publik VPS gateway dengan port unik per sesi. Tanpa aplikasi Tailscale — cukup Windows App.</span>
+          <span class="mode-card-meta">{% if config.gateway.configured %}Tidak membutuhkan Tailscale Auth Key sama sekali{% else %}Belum dikonfigurasi administrator{% endif %}</span>
+        </span>
+        <span class="mode-card-check" aria-hidden="true">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M5 13l4 4L19 7"/></svg>
+        </span>
+      </label>
+    </div>
+    <p class="inline-hint" data-mode-selection-hint>Perubahan berlaku setelah konfigurasi disimpan, untuk START berikutnya. Sesi yang sedang berjalan tidak berubah.</p>
+  </section>
+
   <section class="card form-section" id="tailscale">
     <div class="card-head">
       <div>
-        <span class="card-kicker">02 · Tailscale</span>
+        <span class="card-kicker">03 · Tailscale</span>
         <h2>Tailscale Auth Key</h2>
       </div>
       <span class="badge" data-tailscale-badge data-tone="{{ 'ok' if config.credentials.tailscale_saved else 'idle' }}">
@@ -101,19 +145,11 @@
     </div>
 
     <label class="field">
-      <span class="field-label">Metode koneksi default <em>Tailscale = Recommended</em></span>
-      <select name="connection_mode" data-connection-mode-select>
-        <option value="tailscale" {% if config.preferred_connection_mode != 'gateway' %}selected{% endif %}>Tailscale — koneksi privat (Recommended)</option>
-        <option value="gateway" {% if config.preferred_connection_mode == 'gateway' %}selected{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>Public VPS Gateway — tanpa Tailscale{% if not config.gateway.configured %} (belum dikonfigurasi administrator){% endif %}</option>
-      </select>
-      <span class="field-help">Metode ini menjadi pilihan awal START. Dapat juga diubah di halaman RDP/Kontrol RDP sebelum START.</span>
-    </label>
-
-    <label class="field">
       <span class="field-label">Auth key <em>{{ 'sudah tersimpan — kosongkan untuk mempertahankan' if config.credentials.tailscale_saved else 'wajib untuk mode Tailscale' }}</em></span>
       <input type="password" name="tailscale_auth_key" data-tailscale-key
              placeholder="tskey-auth-…" autocomplete="new-password" spellcheck="false">
-      <span class="field-help">
+      <span class="field-help" data-ts-mode-hint>
+        Hanya wajib bila mode Tailscale dipilih pada kartu metode koneksi. Bila Public VPS Gateway dipilih, field ini boleh kosong dan key yang sudah tersimpan tidak akan dipakai sesi gateway.
         Buat di Tailscale Admin Console → Settings → Keys → Generate auth key.
         Gunakan key reusable dengan masa berlaku yang cukup. Key tidak akan ditampilkan lagi.
       </span>
@@ -129,7 +165,7 @@
   <section class="card form-section" id="repository">
     <div class="card-head">
       <div>
-        <span class="card-kicker">03 · Repository</span>
+        <span class="card-kicker">04 · Repository</span>
         <h2>Repository tujuan</h2>
       </div>
     </div>
@@ -156,7 +192,7 @@
   <section class="card form-section" id="rdp">
     <div class="card-head">
       <div>
-        <span class="card-kicker">04 · RDP</span>
+        <span class="card-kicker">05 · RDP</span>
         <h2>Akun dan durasi sesi</h2>
       </div>
     </div>

@@ -40,8 +40,11 @@ if ([int]::TryParse($env:PERSISTENT_SYNC_MINUTES, [ref]$parsedSyncMin) -and $par
 }
 
 # Metode koneksi sesi. Nilai selain "gateway" selalu berarti Tailscale
-# (perilaku lama), sehingga workflow/skrip lama tetap aman.
-$ConnectionMode = if ($env:CONNECTION_MODE -eq "gateway") { "gateway" } else { "tailscale" }
+# (perilaku lama), sehingga workflow/skrip lama tetap aman. Nilai
+# dinormalisasi (trim + lowercase) agar secret dengan spasi/kapitalisasi
+# berbeda tetap terbaca sebagai gateway oleh runner.
+$ConnectionModeRaw = ([string]$env:CONNECTION_MODE).Trim().ToLowerInvariant()
+$ConnectionMode = if ($ConnectionModeRaw -eq "gateway") { "gateway" } else { "tailscale" }
 $GatewayHost = [string]$env:FRP_SERVER_HOST
 $GatewayPort = 0
 [void][int]::TryParse($env:FRPC_REMOTE_PORT, [ref]$GatewayPort)

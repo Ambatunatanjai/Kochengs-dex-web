@@ -50,7 +50,11 @@
   <ol class="onboarding-steps">
     <li class="is-done"><span class="step-marker" aria-hidden="true">✓</span><div><strong>Login menggunakan GitHub</strong><span>Anda sudah masuk sebagai @{{ current_user['login'] }}.</span></div></li>
     <li class="{{ 'is-done' if config.credentials.github_configured else 'is-current' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.credentials.github_configured else '2' }}</span><div><strong>Hubungkan GitHub</strong><span>{{ 'OAuth / token GitHub aktif.' if config.credentials.github_configured else 'Login OAuth biasanya sudah cukup. Token PAT opsional di Pengaturan.' }}</span></div></li>
+    {% if config.preferred_connection_mode == 'gateway' %}
+    <li class="is-done"><span class="step-marker" aria-hidden="true">✓</span><div><strong>Public VPS Gateway dipilih</strong><span>Tailscale auth key tidak dibutuhkan. Runner akan terhubung melalui gateway VPS.</span></div></li>
+    {% else %}
     <li class="{{ 'is-done' if config.credentials.tailscale_saved else 'is-current' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.credentials.tailscale_saved else '3' }}</span><div><strong>Masukkan konfigurasi Tailscale</strong><span>{{ 'Auth key tersimpan.' if config.credentials.tailscale_saved else 'Simpan Tailscale auth key agar runner bisa bergabung ke tailnet Anda.' }}</span></div></li>
+    {% endif %}
     <li class="{{ 'is-done' if config.configured else '' }}"><span class="step-marker" aria-hidden="true">{{ '✓' if config.configured else '4' }}</span><div><strong>Simpan repository &amp; akun RDP</strong><span>Tentukan nama repository, username RDP, dan password di Pengaturan; durasi diatur di halaman RDP.</span></div></li>
     <li><span class="step-marker" aria-hidden="true">5</span><div><strong>Atur sesi lalu mulai dari Kontrol RDP</strong><span>Pilih durasi dan auto-run di halaman RDP, lalu tekan START di halaman Kontrol RDP.</span></div></li>
   </ol>
@@ -149,7 +153,7 @@
     </div>
     <dl class="mini-grid">
       <div><dt data-conn-ip-label>{{ 'IP VPS (Gateway)' if session and session.connection_mode == 'gateway' else 'IP Tailscale' }}</dt><dd class="mono" data-conn-ip>{{ (session.ip or '—') if session else '—' }}</dd></div>
-      <div><dt>Metode</dt><dd data-conn-mode>{{ (session.connection_mode_label or 'Tailscale') if session else '—' }}</dd></div>
+      <div><dt>Metode</dt><dd><span class="badge" data-tone="{{ 'idle' if (session and session.connection_mode == 'gateway') or (not session and config.preferred_connection_mode == 'gateway') else 'ok' }}" data-conn-mode>{{ session.connection_mode_label if session else ('Public VPS Gateway' if config.preferred_connection_mode == 'gateway' else 'Tailscale' if config.preferred_connection_mode else '—') }}</span></dd></div>
       <div><dt>IP:PORT / Port</dt><dd class="mono" data-gw-endpoint>{{ ((session.gateway_public_host ~ ':' ~ session.gateway_port) if session and session.gateway_public_host and session.gateway_port else (session.port or '—')) if session else '—' }}</dd></div>
       <div><dt>Hostname</dt><dd data-conn-hostname>{{ (session.hostname or '—') if session else '—' }}</dd></div>
       <div><dt>Username</dt><dd data-conn-username>{{ (session.rdp_username or '—') if session else '—' }}</dd></div>

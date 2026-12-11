@@ -237,6 +237,66 @@ def test_restart_inherits_gateway_mode(app, client, fake_github):
         assert gateway.tunnel_for_session(first["id"])["status"] == "released"
 
 
+def test_start_uses_saved_gateway_preference_without_explicit_mode(app, client, fake_github):
+    """Alur UI terpadu: metode dipilih sekali di Settings (tersimpan),
+    lalu START dari halaman Kontrol mengirim body kosong — backend harus
+    tetap memilih gateway tanpa pernah menuntut Tailscale Auth Key."""
+    configure_gateway(app)
+    _user_id, csrf = login_client(app, client)
+    save_gateway(client, csrf)
+
+    status = client.get("/api/status").get_json()
+    assert status["config"]["preferred_connection_mode"] == "gateway"
+    # Tanpa Tailscale Auth Key sama sekali, konfigurasi tetap siap START.
+    assert status["config"]["ready_to_start"] is True
+    assert all(item["key"] != "tailscale" for item in status["config"]["missing"])
+
+    session = start(client, csrf, duration_minutes=60)
+    assert session["connection_mode"] == "gateway"
+    assert session["gateway_port"] == 20000
+    secrets = fake_github.secrets[FULL_NAME]
+    assert secrets["CONNECTION_MODE"] == "gateway"
+    assert secrets["TS_AUTHKEY"] == ""
+    assert secrets["FRPC_REMOTE_PORT"] == "20000"
+
+
+def test_switching_back_to_tailscale_without_key_blocks_start_clearly(app, client, fake_github):
+    configure_gateway(app)
+    _user_id, csrf = login_client(app, client)
+    save_gateway(client, csrf)
+
+    prefs = client.post(
+        "/api/rdp/preferences",
+        json={"connection_mode": "tailscale"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert prefs.status_code == 200, prefs.get_json()
+
+    started = client.post("/api/start", json={"duration_minutes": 60}, headers={"X-CSRF-Token": csrf})
+    assert started.status_code == 400
+    assert "Tailscale" in started.get_json()["error"]
+
+
+def test_mode_selection_only_on_settings_page(app, client, fake_github):
+    configure_gateway(app)
+    _user_id, csrf = login_client(app, client)
+    save_gateway(client, csrf)
+
+    settings = client.get("/settings").get_data(as_text=True)
+    assert settings.count('name="connection_mode"') == 2
+    assert "mode-card" in settings
+    assert 'id="connection-mode"' in settings
+
+    rdp_page = client.get("/rdp").get_data(as_text=True)
+    assert 'name="connection_mode"' not in rdp_page
+    assert "data-pref-mode-badge" in rdp_page
+
+    control = client.get("/control").get_data(as_text=True)
+    assert 'name="connection_mode"' not in control
+    assert "data-run-mode-input" not in control
+    assert "data-run-mode-label" in control
+
+
 def test_allocation_unique_and_exhaustion(app):
     configure_gateway(app, port_min=20000, port_max=20001)
     session_ids = []

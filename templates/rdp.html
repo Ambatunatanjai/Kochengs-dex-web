@@ -32,26 +32,13 @@
     </div>
     <form method="post" action="{{ url_for('dashboard.rdp_preferences_native') }}" data-prefs-form>
       <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-      <fieldset class="field" id="connection-mode">
-        <span class="field-label">Metode koneksi (berlaku pada START berikutnya)</span>
-        <div class="connection-mode-options">
-          <label class="checkbox-field">
-            <input type="radio" name="connection_mode" value="tailscale" data-connection-mode-input {% if config.preferred_connection_mode != 'gateway' %}checked{% endif %}>
-            <span>
-              <strong>Tailscale <span class="badge" data-tone="ok">Recommended</span></strong>
-              <span>Koneksi privat melalui tailnet Tailscale Anda (paling aman).</span>
-            </span>
-          </label>
-          <label class="checkbox-field">
-            <input type="radio" name="connection_mode" value="gateway" data-connection-mode-input {% if config.preferred_connection_mode == 'gateway' %}checked{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>
-            <span>
-              <strong>Public VPS Gateway <span class="badge" data-tone="idle">No Tailscale</span></strong>
-              <span>Koneksi melalui IP publik VPS gateway — tanpa aplikasi Tailscale.{% if not config.gateway.configured %} Belum dikonfigurasi administrator.{% endif %}</span>
-            </span>
-          </label>
-        </div>
-        <span class="field-help" data-connection-mode-status>Mode tersimpan dipakai saat START/RESTART/auto-run berikutnya.</span>
-      </fieldset>
+      <div class="field">
+        <span class="field-label">Metode koneksi</span>
+        <p class="mode-info">
+          <span class="badge" data-tone="{{ 'idle' if config.preferred_connection_mode == 'gateway' else 'ok' }}" data-pref-mode-badge>{{ 'Public VPS Gateway' if config.preferred_connection_mode == 'gateway' else 'Tailscale' }}</span>
+          <span class="field-help">Metode dipilih sekali di <a href="{{ url_for('dashboard.settings') }}#connection-mode">Settings</a> dan dipakai untuk START/RESTART/auto-run berikutnya. Halaman ini hanya menampilkan metode aktif.</span>
+        </p>
+      </div>
       <label class="field">
         <span class="field-label">Masa aktif sesi (berlaku pada START berikutnya)</span>
         <span class="duration-select-row">
@@ -106,7 +93,7 @@
       </div>
 
       <dl class="connection-grid">
-        <div><dt>Metode</dt><dd data-conn-mode>{{ (session.connection_mode_label or 'Tailscale') if session else 'Tailscale' }}</dd></div>
+        <div><dt>Metode</dt><dd><span class="badge" data-tone="{{ 'idle' if session and session.connection_mode == 'gateway' else 'ok' }}" data-conn-mode>{{ (session.connection_mode_label or 'Tailscale') if session else 'Tailscale' }}</span></dd></div>
         <div><dt>Hostname</dt><dd data-conn-hostname>{{ (session.hostname or '—') if session else '—' }}</dd></div>
         <div><dt>Port</dt><dd><span data-conn-port>{{ session.port if session and session.port else 3389 }}</span></dd></div>
         <div data-gateway-field{% if not (session and session.connection_mode == 'gateway') %} hidden{% endif %}><dt>IP:PORT</dt><dd class="with-action"><span data-conn-endpoint class="mono">{{ (session.gateway_public_host ~ ':' ~ session.gateway_port) if session and session.gateway_public_host and session.gateway_port else '—' }}</span><button class="icon-btn" type="button" data-copy-field="endpoint" aria-label="Salin IP dan port"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>

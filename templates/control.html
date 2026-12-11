@@ -62,7 +62,7 @@
     </div>
     <div>
       <span>Metode koneksi</span>
-      <strong data-run-mode-label>{{ run_connection_mode_label }}</strong>
+      <strong><span class="badge" data-tone="{{ 'idle' if run_connection_mode == 'gateway' else 'ok' }}" data-run-mode-label>{{ run_connection_mode_label }}</span></strong>
     </div>
   </div>
 
@@ -83,21 +83,10 @@
 
   <form method="post" action="{{ url_for('dashboard.dashboard_start') }}" data-action-form="start" class="launch-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
-    <fieldset class="field" id="connection-mode">
-      <span class="field-label">Metode koneksi untuk START berikutnya</span>
-      <div class="connection-mode-options">
-        <label class="checkbox-field">
-          <input type="radio" name="connection_mode" value="tailscale" data-run-mode-input {% if run_connection_mode != 'gateway' %}checked{% endif %}>
-          <span><strong>Tailscale <span class="badge" data-tone="ok">Recommended</span></strong><span>Koneksi privat melalui tailnet Tailscale Anda.</span></span>
-        </label>
-        <label class="checkbox-field">
-          <input type="radio" name="connection_mode" value="gateway" data-run-mode-input {% if run_connection_mode == 'gateway' %}checked{% endif %} {% if not config.gateway.configured %}disabled{% endif %}>
-          <span><strong>Public VPS Gateway <span class="badge" data-tone="idle">No Tailscale</span></strong><span>Melalui IP publik VPS — tanpa aplikasi Tailscale.{% if not config.gateway.configured %} Belum dikonfigurasi administrator.{% endif %}</span></span>
-        </label>
-      </div>
-    </fieldset>
     <p class="inline-hint run-summary" data-run-summary>
-      START memakai pengaturan dari halaman <a href="{{ url_for('dashboard.rdp_page') }}">RDP</a>:
+      START memakai durasi dari halaman <a href="{{ url_for('dashboard.rdp_page') }}">RDP</a> dan metode koneksi
+      <strong data-run-mode-summary>{{ run_connection_mode_label }}</strong> dari
+      <a href="{{ url_for('dashboard.settings') }}#connection-mode">Settings</a>:
       durasi <strong data-run-duration-summary>{{ run_duration_label }}</strong>{% if run_auto_run_enabled %} dengan auto-run 6 jam{% endif %}.
     </p>
     <div class="control-actions">

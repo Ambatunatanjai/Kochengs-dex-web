@@ -38,10 +38,11 @@ jobs:
           Write-Host "========================================"
 
           # CONNECTION_MODE kosong = sesi lama/Tailscale (kompatibilitas).
-          if ($env:CONNECTION_MODE -ne "gateway" -and [string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
+          $mode = ([string]$env:CONNECTION_MODE).Trim().ToLowerInvariant()
+          if ($mode -ne "gateway" -and [string]::IsNullOrWhiteSpace($env:TS_AUTHKEY)) {
             throw "TS_AUTHKEY is missing. Add it to Settings > Secrets and variables > Actions."
           }
-          if ($env:CONNECTION_MODE -eq "gateway") {
+          if ($mode -eq "gateway") {
             Write-Host "[Kochengsdex] Connection mode    : Public VPS Gateway (FRPC)"
           }
 
