@@ -41,7 +41,7 @@ def _configure_agent(app):
     app.config.update(BOT_AGENT_BASE_URL="https://panel.contoh.test")
 
 
-def test_bot_page_and_nav(app, client, fake_github):
+def test_bot_page_and_nav(app, client, fake_github, bot_store):
     _user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
     page = client.get("/bot")
@@ -215,6 +215,11 @@ def test_agent_token_command_flow_and_status(app, client, fake_github, bot_store
     downloaded = client.get("/api/agent3/project/file?path=agent.py", headers={"X-Agent-Token": token})
     assert downloaded.data == payload_bytes
     assert client.get("/api/agent3/project/manifest", headers={"X-Agent-Token": "salah"}).status_code == 401
+
+    archive = client.get("/api/agent3/project/archive", headers={"X-Agent-Token": token})
+    assert archive.status_code == 200
+    with zipfile.ZipFile(io.BytesIO(archive.data)) as zf:
+        assert zf.read("agent.py") == payload_bytes
 
     queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
     assert queued.status_code == 202, queued.get_json()

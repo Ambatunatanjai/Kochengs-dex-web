@@ -16,6 +16,7 @@ venv/
 .mypy_cache/
 
 # Database & runtime
+database/bot-projects/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
