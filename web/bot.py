@@ -1,19 +1,22 @@
-"""Bot Manager: file project bot + Kocheng Runner (agent di RDP).
+"""Bot Manager: file project bot (storage lokal panel) + Kocheng Runner.
 
-Website tidak pernah mengeksekusi kode pengguna. File project disimpan
-di ``persistent-data/kochengsdex-data/bot-project/`` pada repository
-GitHub milik pengguna (dikelola via GitHub API), yang dipulihkan ke
-``C:\\KochengsdexData\\bot-project`` di runner oleh mekanisme persistent
-existing. Kocheng Runner (agent Python stdlib di runner) berkomunikasi
-keluar (HTTPS polling) dengan token per sesi; hanya perintah allowlist
-deploy/start/stop/restart yang diterima.
+File project disimpan di persistent storage LOKAL panel
+(``BOT_STORAGE_ROOT/<user_id>/project``), BUKAN di GitHub. Alasannya:
+project bot nyata berisi ``.env``/token yang ditolak GitHub Secret
+Scanning saat dikirim via Git Data/Contents API. File Manager web
+beroperasi langsung pada filesystem lokal tersebut (terisolasi per
+user_id, anti path-traversal). Deploy mengirim file dari panel ke
+Kocheng Runner melalui endpoint agent terautentikasi (manifest +
+download per file dengan verifikasi SHA-256); GitHub hanya dipakai
+untuk provisioning RDP seperti sebelumnya.
 """
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
-import time
+import shutil
 import zipfile
 from functools import wraps
 from pathlib import Path
@@ -21,12 +24,12 @@ from typing import Any, Callable
 
 from flask import (
     Blueprint,
-    Response,
     current_app,
     g,
     jsonify,
     render_template,
     request,
+    send_file,
 )
 
 from . import agent_tokens, db, rdp, security
@@ -36,11 +39,16 @@ from .github import GitHubError
 
 bp = Blueprint("bot", __name__)
 
-PROJECT_SUBDIR = "kochengsdex-data/bot-project"
+PROJECT_SUBDIR = "kochengsdex-data/bot-project"  # legacy di repo (migrasi saja)
 BOT_STATUSES = {"offline", "starting", "running", "stopping", "restarting", "crashed", "error"}
 COMMAND_TYPES = {"deploy", "start", "stop", "restart"}
 _DRIVE_RE = re.compile(r"^[A-Za-z]:")
-_project_cache: dict[int, tuple[float, int, int]] = {}
+_SENSITIVE_PATTERNS = (
+    re.compile(r"^\.env($|\.)"),
+    re.compile(r"(^id_rsa|id_ed25519|\.(pem|key|p12|pfx)$)"),
+    re.compile(r"(secret|credential|token)", re.IGNORECASE),
+    re.compile(r"(^session\.|session\.json$)"),
+)
 
 
 def api_errors(view: Callable) -> Callable:
@@ -66,19 +74,40 @@ def api_errors(view: Callable) -> Callable:
 
 
 # ---------------------------------------------------------------------------
-# Helper path & repository
+# Penyimpanan lokal per pengguna
 # ---------------------------------------------------------------------------
 def _cfg(name: str, default):
     return current_app.config.get(name, default)
 
 
-def _project_prefix() -> str:
-    base = str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data").strip("/")
-    return f"{base}/{PROJECT_SUBDIR}"
+def _storage_root() -> Path:
+    raw = str(_cfg("BOT_STORAGE_ROOT", "") or "").strip()
+    root = Path(raw) if raw else Path(__file__).resolve().parent.parent / "database" / "bot-projects"
+    return root
+
+
+def _user_root(user_id: int) -> Path:
+    return _storage_root() / str(int(user_id))
+
+
+def _project_root(user_id: int) -> Path:
+    return _user_root(user_id) / "project"
+
+
+def _quota_bytes() -> int:
+    return int(_cfg("BOT_STORAGE_QUOTA_MB", 500) or 500) * 1024 * 1024
+
+
+def _upload_limit() -> int:
+    return int(_cfg("BOT_UPLOAD_MAX_BYTES", 50 * 1024 * 1024) or 50 * 1024 * 1024)
+
+
+def _max_files() -> int:
+    return int(_cfg("BOT_MAX_PROJECT_FILES", 2000) or 2000)
 
 
 def normalize_logical_path(raw: Any) -> str:
-    """Normalisasi path logis di dalam project bot; tolak traversal."""
+    """Normalisasi path logis di dalam project; tolak traversal absolut."""
     text = str(raw or "").replace("\\", "/").strip()
     if _DRIVE_RE.search(text):
         raise rdp.ConfigError("Path tidak valid.")
@@ -93,89 +122,142 @@ def normalize_logical_path(raw: Any) -> str:
     return "/".join(parts)
 
 
-def _repo_path(logical: str) -> str:
-    prefix = _project_prefix()
-    return f"{prefix}/{logical}" if logical else prefix
+def _resolve(user_id: int, logical: str) -> Path:
+    root = _project_root(user_id).resolve()
+    target = (root / logical).resolve() if logical else root
+    if target != root and root not in target.parents:
+        raise rdp.ConfigError("Path tidak valid: di luar folder project.")
+    return target
 
 
-def _logical_from_repo(path: str) -> str | None:
-    prefix = _project_prefix() + "/"
-    if not path.startswith(prefix):
-        return None
-    return path[len(prefix) :]
+def _is_sensitive(name: str) -> bool:
+    base = Path(name).name
+    return any(p.search(base) for p in _SENSITIVE_PATTERNS)
 
 
-def _client_and_full_name(user_id: int):
-    config = rdp.get_config(user_id)
-    if config is None:
-        raise rdp.ConfigError("Konfigurasi RDP belum dibuat. Simpan konfigurasi terlebih dahulu di Settings.")
-    return rdp.client_for_user(user_id), f"{config['repo_owner']}/{config['repo_name']}", config
+def _warnings_for(names: list[str]) -> list[str]:
+    return [n for n in names if _is_sensitive(n)]
 
 
-def _project_entries(client, full_name: str) -> list[dict[str, Any]]:
-    blobs, _truncated = rdp._persistent_entries(client, full_name)
-    prefix = _project_prefix() + "/"
-    return [b for b in blobs if str(b.get("path", "")).startswith(prefix)]
+def _warn_suffix(warnings: list[str]) -> str:
+    if not warnings:
+        return ""
+    joined = ", ".join(warnings[:5])
+    more = f" (+{len(warnings) - 5} lainnya)" if len(warnings) > 5 else ""
+    return f" Peringatan: file sensitif terdeteksi ({joined}{more}) — tersimpan privat di server ini, tidak dikirim ke GitHub; jangan bagikan isinya."
 
 
-def _children(client, full_name: str, logical: str) -> list[dict[str, Any]]:
-    base = _repo_path(logical) + "/"
-    dirs: set[str] = set()
-    files: list[dict[str, Any]] = []
-    for entry in _project_entries(client, full_name):
-        path = str(entry.get("path", ""))
-        if not path.startswith(base):
-            continue
-        rest = path[len(base) :]
-        if not rest or rest == ".gitkeep":
-            continue
-        head, sep, _tail = rest.partition("/")
-        if sep:
-            dirs.add(head)
-        else:
-            try:
-                size = int(entry.get("size") or 0)
-            except (TypeError, ValueError):
-                size = 0
-            files.append(
+def _iter_project_files(user_id: int) -> list[Path]:
+    root = _project_root(user_id)
+    if not root.is_dir():
+        return []
+    return sorted(p for p in root.rglob("*") if p.is_file())
+
+
+def _current_size(user_id: int) -> tuple[int, int]:
+    files = _iter_project_files(user_id)
+    total = 0
+    for f in files:
+        try:
+            total += f.stat().st_size
+        except OSError:
+            pass
+    return len(files), total
+
+
+def _maybe_migrate_legacy(user_id: int) -> None:
+    """Salin project lama dari repo GitHub ke storage lokal (satu kali).
+
+    Transisi dari arsitektur lama (File Manager berbasis GitHub API).
+    Marker mencegah pengulangan; kegagalan migrasi tidak menghalangi
+    pemakaian (project lokal tetap bisa dimulai dari kosong).
+    """
+    user_root = _user_root(user_id)
+    marker = user_root / ".legacy-imported"
+    if marker.exists():
+        return
+    try:
+        config = rdp.get_config(user_id)
+        if config is None:
+            return
+        client = rdp.client_for_user(user_id)
+        full_name = f"{config['repo_owner']}/{config['repo_name']}"
+        from . import rdp as _rdp  # alias jelas untuk helper existing
+
+        blobs, _trunc = _rdp._persistent_entries(client, full_name)
+        prefix = str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data").strip("/") + f"/{PROJECT_SUBDIR}/"
+        legacy = [b for b in blobs if str(b.get("path", "")).startswith(prefix)]
+        if legacy:
+            count, total = _current_size(user_id)
+            limit_files = _max_files()
+            limit_bytes = _quota_bytes()
+            for entry in legacy:
+                repo_path = str(entry.get("path"))
+                logical = repo_path[len(prefix) :]
+                if count >= limit_files:
+                    break
+                try:
+                    logical_clean = normalize_logical_path(logical)
+                except rdp.ConfigError:
+                    continue
+                data = client.get_file_bytes(full_name, repo_path)
+                if data is None or total + len(data) > limit_bytes:
+                    continue
+                dest = _resolve(user_id, logical_clean)
+                dest.parent.mkdir(parents=True, exist_ok=True)
+                dest.write_bytes(data)
+                if _is_sensitive(logical_clean):
+                    try:
+                        dest.chmod(0o600)
+                    except OSError:
+                        pass
+                count += 1
+                total += len(data)
+            db.add_activity(
+                user_id,
+                f"Project bot lama dimigrasi dari repository GitHub ke penyimpanan server ({count} file).",
+                "info",
+                "bot",
+            )
+    except Exception:
+        current_app.logger.warning("Migrasi legacy project bot gagal user=%s", user_id)
+    finally:
+        try:
+            user_root.mkdir(parents=True, exist_ok=True)
+            marker.write_text("1", encoding="utf-8")
+        except OSError:
+            pass
+
+
+def _ensure_local_project(user_id: int) -> None:
+    _project_root(user_id).mkdir(parents=True, exist_ok=True)
+    _maybe_migrate_legacy(user_id)
+
+
+def _children(user_id: int, logical: str) -> list[dict[str, Any]]:
+    _ensure_local_project(user_id)
+    root = _resolve(user_id, logical)
+    if root.exists() and root.is_file():
+        raise rdp.ConfigError("Path tersebut adalah file, bukan folder.")
+    root.mkdir(parents=True, exist_ok=True)
+    items: list[dict[str, Any]] = []
+    for child in sorted(root.iterdir(), key=lambda p: (not p.is_dir(), p.name.lower())):
+        child_logical = f"{logical}/{child.name}" if logical else child.name
+        if child.is_dir():
+            items.append(
+                {"name": child.name, "path": child_logical, "type": "dir", "size_bytes": None, "is_zip": False}
+            )
+        elif child.is_file():
+            items.append(
                 {
-                    "name": head,
-                    "path": f"{logical}/{head}" if logical else head,
+                    "name": child.name,
+                    "path": child_logical,
                     "type": "file",
-                    "size_bytes": size,
-                    "is_zip": head.lower().endswith(".zip"),
+                    "size_bytes": child.stat().st_size,
+                    "is_zip": child.name.lower().endswith(".zip"),
                 }
             )
-    items = [
-        {"name": d, "path": f"{logical}/{d}" if logical else d, "type": "dir", "size_bytes": None, "is_zip": False}
-        for d in sorted(dirs)
-    ]
-    items.extend(sorted(files, key=lambda f: f["name"].lower()))
     return items
-
-
-def _project_stats(user_id: int, client, full_name: str) -> tuple[int, int]:
-    now = time.monotonic()
-    cached = _project_cache.get(user_id)
-    if cached and now - cached[0] < 30:
-        return cached[1], cached[2]
-    entries = _project_entries(client, full_name)
-    total = 0
-    count = 0
-    for entry in entries:
-        if str(entry.get("path", "")).endswith("/.gitkeep"):
-            continue
-        count += 1
-        try:
-            total += int(entry.get("size") or 0)
-        except (TypeError, ValueError):
-            pass
-    _project_cache[user_id] = (now, count, total)
-    return count, total
-
-
-def _invalidate_project_cache(user_id: int) -> None:
-    _project_cache.pop(user_id, None)
 
 
 # ---------------------------------------------------------------------------
@@ -208,7 +290,6 @@ def _agent_online(row, within_seconds: int = 45) -> bool:
 
 
 def _agent_state(agent) -> tuple[str, str]:
-    """Label status agent yang jujur: belum terpasang / online / terputus."""
     if agent is None:
         return "not_installed", "Kocheng Runner belum terpasang"
     if _agent_online(agent):
@@ -225,19 +306,12 @@ def _status_payload(user) -> dict[str, Any]:
     latest = rdp.latest_session_row(user_id)
     agent = agent_tokens.token_for_session(int(session["id"])) if session else None
     agent_state, agent_state_label = _agent_state(agent)
-    started_at = config["bot_started_at"]
-    started_dt = db.parse_iso(started_at)
+    started_dt = db.parse_iso(config["bot_started_at"])
     uptime = None
     if config["bot_status"] == "running" and started_dt:
         uptime = max(0, int((db.utcnow() - started_dt).total_seconds()))
-    file_count, total_bytes = 0, 0
-    configured = rdp.get_config(user_id) is not None
-    if configured:
-        try:
-            client, full_name, _c = _client_and_full_name(user_id)
-            file_count, total_bytes = _project_stats(user_id, client, full_name)
-        except Exception:
-            file_count, total_bytes = 0, 0
+    _ensure_local_project(user_id)
+    file_count, total_bytes = _current_size(user_id)
     commands = db.query_all(
         "SELECT id, type, status, error, created_at, completed_at FROM bot_commands WHERE user_id = ? ORDER BY id DESC LIMIT 10",
         (user_id,),
@@ -245,14 +319,14 @@ def _status_payload(user) -> dict[str, Any]:
     persistent = rdp.persistent_payload(user_id)
     return {
         "ok": True,
-        "configured": configured,
+        "configured": rdp.get_config(user_id) is not None,
         "runtime": config["runtime"],
         "entry_point": config["entry_point"],
         "auto_start": bool(config["auto_start"]),
         "bot": {
             "status": config["bot_status"],
             "pid": config["bot_pid"],
-            "started_at": started_at,
+            "started_at": config["bot_started_at"],
             "uptime_seconds": uptime,
             "exit_code": config["bot_exit_code"],
             "error": config["bot_error"],
@@ -342,11 +416,10 @@ def api_bot_command():
         raise rdp.ConfigError("RDP belum aktif. Jalankan RDP terlebih dahulu dari halaman Kontrol RDP.")
     agent = agent_tokens.token_for_session(int(session["id"]))
     if agent is None or agent["status"] != "active":
-        raise rdp.ConfigError("Kocheng Runner belum terhubung pada sesi ini. Tunggu agent online lalu coba lagi.")
+        raise rdp.ConfigError("Kocheng Runner belum terpasang pada sesi ini. Tunggu agent online lalu coba lagi.")
     if not _agent_online(agent, within_seconds=90):
-        raise rdp.ConfigError(
-            "Kocheng Runner sedang offline (heartbeat terakhir sudah lama). Periksa sesi RDP lalu coba lagi."
-        )
+        state_label = _agent_state(agent)[1]
+        raise rdp.ConfigError(f"{state_label}. Deploy/Start tersedia setelah agent terhubung pada sesi ini.")
     existing = db.query_one(
         "SELECT * FROM bot_commands WHERE session_id = ? AND type = ? AND status IN ('pending', 'delivered') ORDER BY id DESC LIMIT 1",
         (int(session["id"]), ctype),
@@ -403,7 +476,7 @@ def api_bot_logs():
 
 
 # ---------------------------------------------------------------------------
-# File Manager (repository GitHub pengguna, di bawah bot-project/)
+# File Manager (filesystem lokal panel, terisolasi per user)
 # ---------------------------------------------------------------------------
 @bp.get("/api/bot/files")
 @security.login_required
@@ -411,12 +484,17 @@ def api_bot_logs():
 @api_errors
 def api_bot_files():
     logical = normalize_logical_path(request.args.get("path", ""))
-    client, full_name, _c = _client_and_full_name(int(g.user["id"]))
-    return jsonify({"ok": True, "path": logical, "items": _children(client, full_name, logical)})
+    return jsonify({"ok": True, "path": logical, "items": _children(int(g.user["id"]), logical)})
 
 
-def _upload_limit() -> int:
-    return int(_cfg("BOT_UPLOAD_MAX_BYTES", 50 * 1024 * 1024) or 50 * 1024 * 1024)
+def _check_quota(user_id: int, incoming_bytes: int, incoming_files: int) -> None:
+    count, total = _current_size(user_id)
+    if count + incoming_files > _max_files():
+        raise rdp.ConfigError(f"Jumlah file project melebihi batas ({_max_files()}). Hapus file lama terlebih dahulu.")
+    if total + incoming_bytes > _quota_bytes():
+        raise rdp.ConfigError(
+            f"Kuota penyimpanan project melebihi batas ({_quota_bytes() // (1024 * 1024)} MB per pengguna)."
+        )
 
 
 @bp.post("/api/bot/files/upload")
@@ -425,8 +503,6 @@ def _upload_limit() -> int:
 @api_errors
 def api_bot_upload():
     user_id = int(g.user["id"])
-    # Guard eksplisit sebelum membaca file: di atas batas konfigurasi
-    # balas JSON yang jelas (bukan halaman error generik reverse proxy).
     content_length = request.content_length or 0
     if content_length > _upload_limit() + 2 * 1024 * 1024:
         return jsonify(
@@ -439,13 +515,13 @@ def api_bot_upload():
     files = request.files.getlist("files") or request.files.getlist("file")
     if not files:
         raise rdp.ConfigError("Tidak ada file yang diunggah.")
-    client, full_name, _c = _client_and_full_name(user_id)
-    entries = _project_entries(client, full_name)
-    max_files = int(_cfg("BOT_MAX_PROJECT_FILES", 2000) or 2000)
-    if len(entries) + len(files) > max_files:
-        raise rdp.ConfigError(f"Jumlah file project melebihi batas ({max_files}).")
-    payload: dict[str, bytes] = {}
-    uploaded: list[dict[str, Any]] = []
+    _ensure_local_project(user_id)
+    # Validasi semua file dulu (nama, ukuran, konflik) — tidak ada
+    # penulisan apa pun bila batch ini akan ditolak.
+    staged: list[tuple[str, bytes]] = []
+    conflicts: list[str] = []
+    skipped: list[str] = []
+    incoming = 0
     for storage in files:
         name = Path(storage.filename or "").name.strip()
         if not name or name in {".", ".."}:
@@ -454,13 +530,46 @@ def api_bot_upload():
         if len(data) > _upload_limit():
             raise rdp.ConfigError(f"File {name} melebihi batas upload ({_upload_limit() // (1024 * 1024)} MB).")
         logical = f"{logical_dir}/{name}" if logical_dir else name
-        payload[_repo_path(logical)] = data
-        uploaded.append({"name": name, "path": logical, "size_bytes": len(data)})
-    client.upload_files(full_name, payload, "Kochengsdex Bot Manager: upload file project")
-    _invalidate_project_cache(user_id)
+        dest = _resolve(user_id, logical)
+        if dest.exists():
+            if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == hashlib.sha256(data).hexdigest():
+                skipped.append(name)
+                continue
+            conflicts.append(name)
+            continue
+        if dest.is_dir():
+            conflicts.append(name)
+            continue
+        staged.append((logical, data))
+        incoming += len(data)
+    if conflicts:
+        raise rdp.ConfigError(
+            "File berikut sudah ada dengan isi berbeda (tidak ditimpa): " + ", ".join(sorted(set(conflicts)))
+        )
+    _check_quota(user_id, incoming, len(staged))
+    uploaded: list[dict[str, Any]] = []
+    warnings: list[str] = []
+    for logical, data in staged:
+        dest = _resolve(user_id, logical)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".tmp-upload")
+        tmp.write_bytes(data)
+        tmp.replace(dest)
+        if _is_sensitive(logical):
+            warnings.append(Path(logical).name)
+            try:
+                dest.chmod(0o600)
+            except OSError:
+                pass
+        uploaded.append({"name": Path(logical).name, "path": logical, "size_bytes": len(data)})
     db.add_activity(user_id, f"{len(uploaded)} file diunggah ke project bot.", "success", "bot")
-    security.audit("bot_files_uploaded", f"count={len(uploaded)} dir={logical_dir or '.'}")
-    return jsonify({"ok": True, "uploaded": uploaded, "message": f"{len(uploaded)} file berhasil diunggah."})
+    security.audit("bot_files_uploaded", f"count={len(uploaded)} skipped={len(skipped)} dir={logical_dir or '.'}")
+    message = f"{len(uploaded)} file berhasil diunggah." + (
+        f" {len(skipped)} file identik dilewati." if skipped else ""
+    )
+    return jsonify(
+        {"ok": True, "uploaded": uploaded, "warnings": warnings, "message": message + _warn_suffix(warnings)}
+    )
 
 
 @bp.post("/api/bot/files/extract")
@@ -473,43 +582,91 @@ def api_bot_extract():
     logical_zip = normalize_logical_path(data.get("path", ""))
     if not logical_zip.lower().endswith(".zip"):
         raise rdp.ConfigError("Hanya file .zip yang dapat diekstrak.")
-    client, full_name, _c = _client_and_full_name(user_id)
-    raw = client.get_file_bytes(full_name, _repo_path(logical_zip))
-    if raw is None:
+    _ensure_local_project(user_id)
+    zip_path = _resolve(user_id, logical_zip)
+    if not zip_path.is_file():
         raise rdp.ConfigError("File ZIP tidak ditemukan di project.")
     max_bytes = int(_cfg("BOT_MAX_EXTRACT_BYTES", 200 * 1024 * 1024) or 200 * 1024 * 1024)
-    max_files = int(_cfg("BOT_MAX_PROJECT_FILES", 2000) or 2000)
+    max_files = _max_files()
     dest_dir = logical_zip.rsplit("/", 1)[0] if "/" in logical_zip else ""
-    payload: dict[str, bytes] = {}
-    total = 0
+    staged: list[tuple[str, bytes]] = []
+    conflicts: list[str] = []
+    skipped: list[str] = []
+    total_incoming = 0
     try:
-        with zipfile.ZipFile(io.BytesIO(raw)) as archive:
+        with zipfile.ZipFile(zip_path) as archive:
             infos = [i for i in archive.infolist() if not i.is_dir()]
             if len(infos) > max_files:
                 raise rdp.ConfigError(f"ZIP berisi terlalu banyak file (maks {max_files}).")
             for info in infos:
+                # Tolak symlink tautan berbahaya dari arsip.
+                mode = (info.external_attr >> 16) & 0o170000
+                if mode == 0o120000:
+                    raise rdp.ConfigError(f"ZIP berisi symbolic link yang ditolak: {info.filename}")
                 arc = info.filename.replace("\\", "/")
                 if arc.startswith("/") or _DRIVE_RE.search(arc) or ".." in arc.split("/"):
                     raise rdp.ConfigError(f"ZIP berisi path tidak aman: {info.filename}")
                 arc = normalize_logical_path(arc)
                 if not arc:
                     continue
-                if info.file_size > _upload_limit():
+                content = archive.read(info.filename)
+                if len(content) > _upload_limit():
                     raise rdp.ConfigError(f"File {arc} di dalam ZIP melebihi batas ukuran per file.")
-                total += info.file_size
-                if total > max_bytes:
+                total_incoming += len(content)
+                if total_incoming > max_bytes:
                     raise rdp.ConfigError("Ukuran hasil ekstraksi melebihi batas yang diizinkan.")
                 target = f"{dest_dir}/{arc}" if dest_dir else arc
-                payload[_repo_path(target)] = archive.read(info.filename)
+                dest = _resolve(user_id, target)
+                if dest.exists():
+                    if (
+                        dest.is_file()
+                        and hashlib.sha256(dest.read_bytes()).hexdigest() == hashlib.sha256(content).hexdigest()
+                    ):
+                        skipped.append(target)
+                        continue
+                    conflicts.append(target)
+                    continue
+                staged.append((target, content))
     except zipfile.BadZipFile as exc:
-        raise rdp.ConfigError("File bukan arsip ZIP yang valid.") from exc
-    if not payload:
+        raise rdp.ConfigError("File bukan arsip ZIP yang valid atau arsip rusak.") from exc
+    if conflicts:
+        raise rdp.ConfigError(
+            "Ekstraksi dibatalkan, file berikut sudah ada dengan isi berbeda (tidak ditimpa): "
+            + ", ".join(sorted(set(conflicts))[:8])
+        )
+    if not staged and not skipped:
         raise rdp.ConfigError("ZIP kosong; tidak ada file yang diekstrak.")
-    client.upload_files(full_name, payload, f"Kochengsdex Bot Manager: extract {logical_zip}")
-    _invalidate_project_cache(user_id)
-    db.add_activity(user_id, f"{logical_zip} diekstrak ({len(payload)} file).", "success", "bot")
-    security.audit("bot_zip_extracted", f"name={logical_zip} files={len(payload)}")
-    return jsonify({"ok": True, "extracted": len(payload), "message": f"{len(payload)} file berhasil diekstrak."})
+    _check_quota(user_id, total_incoming, len(staged))
+    warnings: list[str] = []
+    for logical, content in staged:
+        dest = _resolve(user_id, logical)
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        tmp = dest.with_suffix(dest.suffix + ".tmp-extract")
+        tmp.write_bytes(content)
+        tmp.replace(dest)
+        if _is_sensitive(logical):
+            warnings.append(Path(logical).name)
+            try:
+                dest.chmod(0o600)
+            except OSError:
+                pass
+    db.add_activity(
+        user_id,
+        f"{logical_zip} diekstrak lokal ({len(staged)} file baru, {len(skipped)} identik dilewati).",
+        "success",
+        "bot",
+    )
+    security.audit("bot_zip_extracted", f"name={logical_zip} files={len(staged)}")
+    message = f"{len(staged)} file berhasil diekstrak." + (f" {len(skipped)} file identik dilewati." if skipped else "")
+    return jsonify(
+        {
+            "ok": True,
+            "extracted": len(staged),
+            "skipped": len(skipped),
+            "warnings": warnings,
+            "message": message + _warn_suffix(warnings),
+        }
+    )
 
 
 @bp.get("/api/bot/files/download")
@@ -521,39 +678,23 @@ def api_bot_download():
     logical = normalize_logical_path(request.args.get("path", ""))
     if not logical:
         raise rdp.ConfigError("Pilih file atau folder terlebih dahulu.")
-    client, full_name, _c = _client_and_full_name(user_id)
-    entries = _project_entries(client, full_name)
-    repo = _repo_path(logical)
-    by_path = {str(e.get("path")): e for e in entries}
-    if repo in by_path:
-        data = client.get_file_bytes(full_name, repo)
-        if data is None:
-            raise rdp.ConfigError("File tidak dapat dibaca dari repository.")
-        return Response(
-            data,
-            mimetype="application/octet-stream",
-            headers={"Content-Disposition": f'attachment; filename="{Path(logical).name}"'},
-        )
-    folder_entries = [e for e in entries if str(e.get("path", "")).startswith(repo + "/")]
-    if not folder_entries:
+    _ensure_local_project(user_id)
+    target = _resolve(user_id, logical)
+    if target.is_file():
+        return send_file(target, as_attachment=True, download_name=Path(logical).name)
+    if not target.is_dir():
         raise rdp.ConfigError("File atau folder tidak ditemukan di project.")
     max_bytes = int(_cfg("BOT_MAX_DOWNLOAD_BYTES", 100 * 1024 * 1024) or 100 * 1024 * 1024)
-    total_size = sum(int(e.get("size") or 0) for e in folder_entries)
-    if total_size > max_bytes:
+    files = [p for p in target.rglob("*") if p.is_file()]
+    total = sum(p.stat().st_size for p in files)
+    if total > max_bytes:
         raise rdp.ConfigError("Ukuran folder melebihi batas download ZIP.")
     buffer = io.BytesIO()
     with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_DEFLATED) as archive:
-        for entry in folder_entries:
-            path = str(entry.get("path"))
-            data = client.get_file_bytes(full_name, path)
-            if data is None:
-                continue
-            archive.writestr(path[len(repo) + 1 :], data)
-    return Response(
-        buffer.getvalue(),
-        mimetype="application/zip",
-        headers={"Content-Disposition": f'attachment; filename="{Path(logical).name}.zip"'},
-    )
+        for file_path in files:
+            archive.write(file_path, str(file_path.relative_to(target)))
+    buffer.seek(0)
+    return send_file(buffer, mimetype="application/zip", as_attachment=True, download_name=f"{Path(logical).name}.zip")
 
 
 @bp.post("/api/bot/files/action")
@@ -565,32 +706,25 @@ def api_bot_file_action():
     data = request.get_json(silent=True) or {}
     action = str(data.get("action") or "").strip().lower()
     logical = normalize_logical_path(data.get("path", ""))
-    client, full_name, _c = _client_and_full_name(user_id)
-    entries = _project_entries(client, full_name)
-    by_path = {str(e.get("path")): e for e in entries}
+    _ensure_local_project(user_id)
     if action == "mkdir":
         if not logical:
             raise rdp.ConfigError("Nama folder wajib diisi.")
-        if _repo_path(logical) in by_path or any(
-            str(e.get("path", "")).startswith(_repo_path(logical) + "/") for e in entries
-        ):
-            raise rdp.ConfigError("Folder dengan nama tersebut sudah ada.")
-        client.upload_files(full_name, {_repo_path(logical) + "/.gitkeep": b""}, "Kochengsdex Bot Manager: buat folder")
+        dest = _resolve(user_id, logical)
+        if dest.exists():
+            raise rdp.ConfigError("Folder/file dengan nama tersebut sudah ada.")
+        dest.mkdir(parents=True)
         message = f"Folder {logical} dibuat."
     elif action == "delete":
         if not logical:
             raise rdp.ConfigError("Tidak ada yang dihapus.")
-        targets = [
-            e
-            for e in entries
-            if str(e.get("path")) == _repo_path(logical) or str(e.get("path", "")).startswith(_repo_path(logical) + "/")
-        ]
-        if not targets:
+        target = _resolve(user_id, logical)
+        if not target.exists():
             raise rdp.ConfigError("File atau folder tidak ditemukan di project.")
-        for entry in targets:
-            client.delete_file(
-                full_name, str(entry.get("path")), str(entry.get("sha", "")), "Kochengsdex Bot Manager: hapus file"
-            )
+        if target.is_dir():
+            shutil.rmtree(target)
+        else:
+            target.unlink()
         message = f"{logical} dihapus."
     elif action == "rename":
         new_name_raw = normalize_logical_path(data.get("new_name", ""))
@@ -598,55 +732,25 @@ def api_bot_file_action():
             raise rdp.ConfigError("Nama baru harus satu nama file/folder tanpa garis miring.")
         parent = logical.rsplit("/", 1)[0] if "/" in logical else ""
         target_logical = f"{parent}/{new_name_raw}" if parent else new_name_raw
+        source = _resolve(user_id, logical)
+        dest = _resolve(user_id, target_logical)
+        if not source.exists():
+            raise rdp.ConfigError("File atau folder tidak ditemukan di project.")
         if target_logical == logical:
             raise rdp.ConfigError("Nama baru sama dengan nama lama.")
-        if _repo_path(target_logical) in by_path or any(
-            str(e.get("path", "")).startswith(_repo_path(target_logical) + "/") for e in entries
-        ):
+        if dest.exists():
             raise rdp.ConfigError("Nama tujuan sudah digunakan.")
-        if _repo_path(logical) in by_path:
-            content = client.get_file_bytes(full_name, _repo_path(logical))
-            if content is None:
-                raise rdp.ConfigError("File tidak dapat dibaca untuk diganti nama.")
-            client.upload_files(
-                full_name, {_repo_path(target_logical): content}, "Kochengsdex Bot Manager: rename file"
-            )
-            client.delete_file(
-                full_name,
-                _repo_path(logical),
-                str(by_path[_repo_path(logical)].get("sha", "")),
-                "Kochengsdex Bot Manager: rename file",
-            )
-        else:
-            folder_entries = [e for e in entries if str(e.get("path", "")).startswith(_repo_path(logical) + "/")]
-            if not folder_entries:
-                raise rdp.ConfigError("File atau folder tidak ditemukan di project.")
-            payload: dict[str, bytes] = {}
-            for entry in folder_entries:
-                content = client.get_file_bytes(full_name, str(entry.get("path")))
-                if content is None:
-                    continue
-                suffix = str(entry.get("path"))[len(_repo_path(logical)) :]
-                payload[_repo_path(target_logical) + suffix] = content
-            client.upload_files(full_name, payload, "Kochengsdex Bot Manager: rename folder")
-            for entry in folder_entries:
-                client.delete_file(
-                    full_name,
-                    str(entry.get("path")),
-                    str(entry.get("sha", "")),
-                    "Kochengsdex Bot Manager: rename folder",
-                )
+        source.rename(dest)
         message = f"{logical} diganti nama menjadi {target_logical}."
     else:
         raise rdp.ConfigError("Aksi file tidak valid.")
-    _invalidate_project_cache(user_id)
     db.add_activity(user_id, message, "info", "bot")
     security.audit("bot_file_action", f"action={action} path={logical}")
     return jsonify({"ok": True, "message": message})
 
 
 # ---------------------------------------------------------------------------
-# Kocheng Runner agent API (token per sesi, tanpa login cookie)
+# Kocheng Runner agent API (token per sesi) + transfer project saat deploy
 # ---------------------------------------------------------------------------
 def _agent_auth():
     token = request.headers.get("X-Agent-Token", "")
@@ -730,6 +834,53 @@ def agent_config():
     if row is None:
         return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
     return jsonify({"ok": True, "config": _agent_config_payload(int(row["user_id"]))})
+
+
+def _project_manifest(user_id: int) -> list[dict[str, Any]]:
+    _ensure_local_project(user_id)
+    root = _project_root(user_id)
+    manifest: list[dict[str, Any]] = []
+    for file_path in _iter_project_files(user_id):
+        logical = str(file_path.relative_to(root)).replace("\\", "/")
+        digest = hashlib.sha256(file_path.read_bytes()).hexdigest()
+        manifest.append({"path": logical, "size": file_path.stat().st_size, "sha256": digest})
+    return manifest
+
+
+@bp.get("/api/agent3/project/manifest")
+@limiter.limit("60 per minute")
+def agent_project_manifest():
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    files = _project_manifest(int(row["user_id"]))
+    return jsonify(
+        {
+            "ok": True,
+            "files": files,
+            "total_bytes": sum(f["size"] for f in files),
+            "quota_bytes": _quota_bytes(),
+        }
+    )
+
+
+@bp.get("/api/agent3/project/file")
+@limiter.limit("600 per minute")
+def agent_project_file():
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    try:
+        logical = normalize_logical_path(request.args.get("path", ""))
+    except rdp.ConfigError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    if not logical:
+        return jsonify({"ok": False, "error": "Path file wajib diisi."}), 400
+    _ensure_local_project(int(row["user_id"]))
+    target = _resolve(int(row["user_id"]), logical)
+    if not target.is_file():
+        return jsonify({"ok": False, "error": "File tidak ditemukan di project."}), 404
+    return send_file(target, mimetype="application/octet-stream", conditional=True)
 
 
 def _apply_bot_status(user_id: int, status_data: dict[str, Any]) -> None:

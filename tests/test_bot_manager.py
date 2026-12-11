@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import zipfile
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
 
+import pytest
 from conftest import login_client, save_config
 
 from web import agent_tokens, db
@@ -17,14 +19,22 @@ FULL = "alice/kochengsdex-rdp"
 PROJECT = "persistent-data/kochengsdex-data/bot-project"
 
 
-def _seeded_project(fake_github):
-    fake_github.seed_repo(
-        FULL,
-        files={
-            f"{PROJECT}/main.py": "print('halo bot')\n",
-            f"{PROJECT}/src/helper.py": "x = 1\n",
-        },
-    )
+@pytest.fixture
+def bot_store(app, tmp_path):
+    root = tmp_path / "botstore"
+    app.config.update(BOT_STORAGE_ROOT=str(root))
+    return root
+
+
+def _project_dir(bot_store, user_id):
+    return bot_store / str(user_id) / "project"
+
+
+def _seeded_project(bot_store, user_id):
+    base = _project_dir(bot_store, user_id)
+    (base / "src").mkdir(parents=True)
+    (base / "main.py").write_bytes(b"print('halo bot')\n")
+    (base / "src" / "helper.py").write_bytes(b"x = 1\n")
 
 
 def _configure_agent(app):
@@ -44,10 +54,10 @@ def test_bot_page_and_nav(app, client, fake_github):
     assert "/bot" in dashboard
 
 
-def test_file_manager_list_ops_download(app, client, fake_github):
+def test_file_manager_list_ops_download(app, client, fake_github, bot_store):
     user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
-    _seeded_project(fake_github)
+    _seeded_project(bot_store, user_id)
 
     listing = client.get("/api/bot/files?path=").get_json()
     names = {item["name"]: item["type"] for item in listing["items"]}
@@ -59,12 +69,14 @@ def test_file_manager_list_ops_download(app, client, fake_github):
     dl = client.get("/api/bot/files/download?path=main.py")
     assert dl.status_code == 200
     assert dl.data == b"print('halo bot')\n"
+    dl.close()
 
     folder_zip = client.get("/api/bot/files/download?path=src")
     assert folder_zip.status_code == 200
     with zipfile.ZipFile(io.BytesIO(folder_zip.data)) as zf:
         assert zf.namelist() == ["helper.py"]
         assert zf.read("helper.py") == b"x = 1\n"
+    folder_zip.close()
 
     made = client.post(
         "/api/bot/files/action", json={"action": "mkdir", "path": "data/sub"}, headers={"X-CSRF-Token": csrf}
@@ -79,21 +91,22 @@ def test_file_manager_list_ops_download(app, client, fake_github):
         headers={"X-CSRF-Token": csrf},
     )
     assert renamed.status_code == 200, renamed.get_json()
-    assert f"{PROJECT}/app.py" in fake_github.files[FULL]
-    assert f"{PROJECT}/main.py" not in fake_github.files[FULL]
+    base = _project_dir(bot_store, user_id)
+    assert (base / "app.py").is_file()
+    assert not (base / "main.py").exists()
 
     deleted = client.post(
         "/api/bot/files/action", json={"action": "delete", "path": "src"}, headers={"X-CSRF-Token": csrf}
     )
     assert deleted.status_code == 200, deleted.get_json()
-    assert f"{PROJECT}/src/helper.py" not in fake_github.files[FULL]
+    assert not (base / "src" / "helper.py").exists()
 
     traversal = client.get("/api/bot/files?path=../secrets").get_json()
     assert "tidak boleh keluar" in traversal["error"]
 
 
-def test_upload_and_extract_zip_with_traversal_guard(app, client, fake_github):
-    _user_id, csrf = login_client(app, client)
+def test_upload_and_extract_zip_with_traversal_guard(app, client, fake_github, bot_store):
+    user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
     fake_github.seed_repo(FULL, files={})
 
@@ -108,26 +121,31 @@ def test_upload_and_extract_zip_with_traversal_guard(app, client, fake_github):
         content_type="multipart/form-data",
     )
     assert uploaded.status_code == 200, uploaded.get_json()
-    assert f"{PROJECT}/app.zip" in fake_github.files[FULL]
+    base = _project_dir(bot_store, user_id)
+    assert (base / "app.zip").is_file()
+    # Upload File Manager tidak lagi menyentuh GitHub sama sekali.
+    assert not any(p.startswith(PROJECT) for p in fake_github.files.get(FULL, {}))
 
     extracted = client.post("/api/bot/files/extract", json={"path": "app.zip"}, headers={"X-CSRF-Token": csrf})
     assert extracted.status_code == 200, extracted.get_json()
     assert extracted.get_json()["extracted"] == 2
-    assert fake_github.files[FULL][f"{PROJECT}/bot/index.js"] == b"console.log('jalan')\n"
+    assert (base / "bot" / "index.js").read_bytes() == b"console.log('jalan')\n"
+    assert (base / "app.zip").is_file()  # ZIP asli tidak dihapus
 
     evil = io.BytesIO()
     with zipfile.ZipFile(evil, "w") as zf:
         zf.writestr("../evil.txt", "jahat")
-    fake_github.files[FULL][f"{PROJECT}/evil.zip"] = evil.getvalue()
+    (base / "evil.zip").write_bytes(evil.getvalue())
     blocked = client.post("/api/bot/files/extract", json={"path": "evil.zip"}, headers={"X-CSRF-Token": csrf})
     assert blocked.status_code == 400
-    assert not any(p.endswith("../evil.txt") or p.endswith("/evil.txt") for p in fake_github.files[FULL])
+    assert not (bot_store / str(user_id) / "evil.txt").exists()
+    assert not (base / "evil.txt").exists()
 
 
-def test_file_manager_isolated_per_user(app, client, fake_github):
+def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)
-    _seeded_project(fake_github)
+    _seeded_project(bot_store, _uid_a)
 
     other = app.test_client()
     _uid_b, csrf_b = login_client(app, other, login="bob", github_id=2)
@@ -138,7 +156,20 @@ def test_file_manager_isolated_per_user(app, client, fake_github):
     assert bob_dl.status_code == 400
 
 
-def test_agent_token_command_flow_and_status(app, client, fake_github):
+def test_legacy_project_migrates_from_github_once(app, client, fake_github, bot_store):
+    """Project lama di repo GitHub dimigrasi satu kali ke storage lokal."""
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    fake_github.seed_repo(FULL, files={f"{PROJECT}/konfigurasi/.env": "TOKEN=rahasia-uji\n"})
+
+    listing = client.get("/api/bot/files?path=").get_json()
+    assert listing["items"]
+    migrated = _project_dir(bot_store, user_id) / "konfigurasi" / ".env"
+    assert migrated.is_file()
+    assert migrated.read_text(encoding="utf-8") == "TOKEN=rahasia-uji\n"
+
+
+def test_agent_token_command_flow_and_status(app, client, fake_github, bot_store):
     _configure_agent(app)
     user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
@@ -160,6 +191,18 @@ def test_agent_token_command_flow_and_status(app, client, fake_github):
         headers={"X-Agent-Token": token},
     )
     assert reg.status_code == 200, reg.get_json()
+
+    # Deploy transfer: manifest + file dari storage lokal panel, terikat token sesi ini.
+    base = _project_dir(bot_store, user_id)
+    (base / "agent.py").parent.mkdir(parents=True, exist_ok=True)
+    payload_bytes = b"print('dari panel lokal')\n"
+    (base / "agent.py").write_bytes(payload_bytes)
+    manifest = client.get("/api/agent3/project/manifest", headers={"X-Agent-Token": token}).get_json()
+    entry = next(f for f in manifest["files"] if f["path"] == "agent.py")
+    assert entry["sha256"] == hashlib.sha256(payload_bytes).hexdigest()
+    downloaded = client.get("/api/agent3/project/file?path=agent.py", headers={"X-Agent-Token": token})
+    assert downloaded.data == payload_bytes
+    assert client.get("/api/agent3/project/manifest", headers={"X-Agent-Token": "salah"}).status_code == 401
 
     queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
     assert queued.status_code == 202, queued.get_json()

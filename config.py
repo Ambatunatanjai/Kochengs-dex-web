@@ -147,6 +147,13 @@ class Config:
     BOT_MAX_DOWNLOAD_BYTES = env_int("BOT_MAX_DOWNLOAD_BYTES", 100 * 1024 * 1024)
     BOT_MAX_PROJECT_FILES = env_int("BOT_MAX_PROJECT_FILES", 2000)
     BOT_LOG_RETENTION = env_int("BOT_LOG_RETENTION", 2000)
+    # File project Bot Manager disimpan di storage lokal panel (bukan
+    # GitHub) agar file berisi secret bot tidak ditolak Secret Scanning
+    # dan tidak pernah masuk repository/log. Kuota per pengguna.
+    BOT_STORAGE_ROOT = os.getenv("BOT_STORAGE_ROOT", "").strip() or str(
+        BASE_DIR / "database" / "bot-projects"
+    )
+    BOT_STORAGE_QUOTA_MB = env_int("BOT_STORAGE_QUOTA_MB", 500)
     PERSISTENT_SYNC_MINUTES = env_int("PERSISTENT_SYNC_MINUTES", 5)
 
     # --- Resource runner & cache storage -----------------------------------
@@ -204,7 +211,7 @@ class Config:
     # marker versi lebih lama otomatis diunggah ulang pada START/sync
     # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
-    RDP_TEMPLATE_VERSION = 7
+    RDP_TEMPLATE_VERSION = 8
 
     # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
     # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya
