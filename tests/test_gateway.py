@@ -113,6 +113,9 @@ def test_gateway_start_allocates_port_and_secrets(app, client, fake_github):
     configure_gateway(app)
     user_id, csrf = login_client(app, client)
     save_gateway(client, csrf)
+    # Simulasi repository yang sebelumnya dipakai sesi Tailscale: secret
+    # lama harus dibersihkan sesi gateway, bukan diset kosong.
+    fake_github.secrets[FULL_NAME] = {"TS_AUTHKEY": "tskey-auth-stale-lama"}
 
     session = start(client, csrf, duration_minutes=60, connection_mode="gateway")
     assert session["connection_mode"] == "gateway"
@@ -129,8 +132,10 @@ def test_gateway_start_allocates_port_and_secrets(app, client, fake_github):
     assert secrets["FRPC_REMOTE_PORT"] == "20000"
     assert secrets["FRPC_PROXY_NAME"] == session["gateway_tunnel_id"]
     assert len(secrets["GATEWAY_TUNNEL_TOKEN"]) >= 32
-    # Sesi gateway tidak pernah menerima auth key Tailscale.
-    assert secrets["TS_AUTHKEY"] == ""
+    # Sesi gateway tidak pernah menerima auth key Tailscale: secret lama
+    # dihapus lewat DELETE (set_secret("") ditolak GitHubClient asli).
+    assert "TS_AUTHKEY" not in secrets
+    assert (FULL_NAME, "TS_AUTHKEY") in fake_github.deleted_secrets
 
     with app.app_context():
         tunnel = gateway.tunnel_for_session(session["id"])
@@ -256,7 +261,8 @@ def test_start_uses_saved_gateway_preference_without_explicit_mode(app, client, 
     assert session["gateway_port"] == 20000
     secrets = fake_github.secrets[FULL_NAME]
     assert secrets["CONNECTION_MODE"] == "gateway"
-    assert secrets["TS_AUTHKEY"] == ""
+    assert "TS_AUTHKEY" not in secrets
+    assert (FULL_NAME, "TS_AUTHKEY") in fake_github.deleted_secrets
     assert secrets["FRPC_REMOTE_PORT"] == "20000"
 
 

@@ -175,6 +175,35 @@ def test_set_secret_encrypts_with_repository_public_key():
     assert decrypted == "tskey-auth-abc123"
 
 
+def test_set_secret_rejects_empty_value():
+    def handler(method, path, kwargs):
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    client = make_client(handler)
+    with pytest.raises(GitHubError, match="kosong"):
+        client.set_secret("alice/demo", "TS_AUTHKEY", "")
+
+
+def test_delete_secret_uses_delete_endpoint_and_tolerates_missing():
+    calls: list[tuple[str, str]] = []
+
+    def handler(method, path, kwargs):
+        calls.append((method, path))
+        if method == "DELETE" and path == "/repos/alice/demo/actions/secrets/TS_AUTHKEY":
+            return FakeResponse(status=204, payload=None, content=b"")
+        if method == "DELETE" and path == "/repos/alice/demo/actions/secrets/FRP_TOKEN":
+            return FakeResponse(status=404, payload={"message": "Not Found"})
+        raise AssertionError(f"unexpected call {method} {path}")
+
+    client = make_client(handler)
+    assert client.delete_secret("alice/demo", "TS_AUTHKEY") is True
+    assert client.delete_secret("alice/demo", "FRP_TOKEN") is False
+    assert calls == [
+        ("DELETE", "/repos/alice/demo/actions/secrets/TS_AUTHKEY"),
+        ("DELETE", "/repos/alice/demo/actions/secrets/FRP_TOKEN"),
+    ]
+
+
 def test_large_file_uses_raw_contents_endpoint_without_external_download():
     def handler(method, path, kwargs):
         if method == "GET" and path == "/repos/alice/demo/contents/connection.json":

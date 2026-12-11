@@ -1571,3 +1571,20 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 }
 .site-footer .footer-inner { flex-direction: column; align-items: center; text-align: center; }
 .site-footer .footer-brand-block { align-items: center; }
+
+/* --- Perapihan responsif: tanpa teks bertumpuk/terpotong di layar kecil --- */
+.connection-hero { flex-wrap: wrap; }
+.connection-hero strong { min-width: 0; overflow-wrap: anywhere; text-align: right; }
+.phase-item .phase-label { min-width: 0; overflow-wrap: anywhere; }
+.card-head > * { min-width: 0; }
+@media (max-width: 720px) {
+  .control-meta { grid-template-columns: repeat(2, 1fr); }
+  .card-head { flex-wrap: wrap; }
+  .card { padding: 20px; }
+}
+@media (max-width: 560px) {
+  .control-actions .btn { flex: 1 1 140px; }
+  .connection-grid { grid-template-columns: 1fr; }
+  .connection-grid .span-2 { grid-column: auto; }
+  .connection-hero strong { font-size: 1.08rem; }
+}

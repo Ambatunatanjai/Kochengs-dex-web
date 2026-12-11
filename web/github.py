@@ -420,6 +420,28 @@ class GitHubClient:
             expected=(201, 204, 200),
         )
 
+    def delete_secret(self, full_name: str, name: str) -> bool:
+        """Hapus secret dari repository. Mengembalikan True bila terhapus.
+
+        Dipakai untuk membersihkan secret mode lain yang tertinggal
+        (mis. TS_AUTHKEY pada sesi gateway). Secret yang memang tidak
+        ada bukan error (idempotent). Nilai kosong TIDAK dapat dipakai
+        untuk "menghapus" secret lewat set_secret — GitHubClient
+        menolak nilai kosong di sana, jadi pembersihan harus lewat
+        endpoint DELETE ini.
+        """
+        try:
+            self._json(
+                "DELETE",
+                f"/repos/{full_name}/actions/secrets/{name}",
+                expected=(204, 200),
+            )
+            return True
+        except GitHubError as exc:
+            if exc.status == 404:
+                return False
+            raise
+
     def list_secrets(self, full_name: str) -> list[str] | None:
         try:
             data = self._json(

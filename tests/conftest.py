@@ -29,6 +29,7 @@ class FakeGitHub:
         self.workflow_permissions: dict[str, dict] = {}
         self.runs: dict[str, list[dict]] = {}
         self.cancelled: list[tuple[str, int]] = []
+        self.deleted_secrets: list[tuple[str, str]] = []
         self.dispatched: list[tuple[str, str, str]] = []
         self.log_text: str | None = None
         self.next_run_id = 1000
@@ -122,7 +123,19 @@ class FakeGitHub:
 
     # --- secrets ------------------------------------------------------
     def set_secret(self, full_name: str, name: str, value: str):
+        # Cerminkan perilaku GitHubClient asli (menolak nilai kosong)
+        # agar test tidak lolos saat kode memanggil set_secret("") —
+        # divergensi inilah yang menyembunyikan bug "Nilai secret
+        # TS_AUTHKEY kosong" pada mode gateway di produksi.
+        if not value:
+            raise GitHubError(f"Nilai secret {name} kosong.")
         self.secrets.setdefault(full_name, {})[name] = value
+
+    def delete_secret(self, full_name: str, name: str):
+        self.deleted_secrets.append((full_name, name))
+        existed = name in self.secrets.get(full_name, {})
+        self.secrets.get(full_name, {}).pop(name, None)
+        return existed
 
     def list_secrets(self, full_name: str):
         return list(self.secrets.get(full_name, {}))

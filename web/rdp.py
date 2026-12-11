@@ -1526,11 +1526,33 @@ def _provision(app, user_id: int, session_id: int) -> None:
             return
 
         _set_progress(session_id, "configuring_secrets", "Mengatur GitHub Actions secrets")
-        # TS_AUTHKEY selalu ditimpa eksplisit: mode gateway mengosongkannya
-        # agar secret lama dari sesi Tailscale sebelumnya tidak tertinggal
-        # di repository, dan sebaliknya runner gateway tidak pernah
-        # menerima auth key pengguna.
-        client.set_secret(full_name, "TS_AUTHKEY", tailscale_key)
+        # Secret mode lain dibersihkan lewat DELETE, BUKAN set kosong:
+        # GitHubClient.set_secret menolak nilai kosong ("Nilai secret ...
+        # kosong.") — mengosongkannya lewat set_secret menggagalkan
+        # provisioning gateway sebelum workflow dispatch. Pembersihan
+        # bersifat best-effort: secret lama yang tertinggal tidak dipakai
+        # runner mode ini, dan kegagalan membersihkannya tidak boleh
+        # menggagalkan sesi.
+        def _clear_stale_secret(secret_name: str) -> None:
+            try:
+                client.delete_secret(full_name, secret_name)
+            except GitHubError as exc:
+                current_app.logger.warning("Gagal membersihkan secret lama %s repo=%s: %s", secret_name, full_name, exc)
+
+        if run_mode == gateway.MODE_GATEWAY:
+            # Runner gateway tidak pernah menerima/memakai Tailscale key.
+            _clear_stale_secret("TS_AUTHKEY")
+        else:
+            client.set_secret(full_name, "TS_AUTHKEY", tailscale_key)
+            for stale_secret in (
+                "FRP_SERVER_HOST",
+                "FRP_SERVER_PORT",
+                "FRP_TOKEN",
+                "FRPC_PROXY_NAME",
+                "FRPC_REMOTE_PORT",
+                "GATEWAY_TUNNEL_TOKEN",
+            ):
+                _clear_stale_secret(stale_secret)
         client.set_secret(full_name, "CONNECTION_MODE", run_mode)
         if run_mode == gateway.MODE_GATEWAY:
             tunnel = gateway.tunnel_for_session(session_id)
