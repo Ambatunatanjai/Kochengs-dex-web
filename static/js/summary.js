@@ -55,6 +55,13 @@
     if (callout) callout.hidden = missing.length === 0;
 
     const res = data.resources || {};
+    const statusText = (status) =>
+      ({
+        ok: "Status: Terbaca dari runner",
+        stale: "Status: Gagal memperbarui — menampilkan data terakhir yang mungkin kedaluwarsa",
+        no_session: "Status: RDP belum berjalan / Offline",
+        unavailable: "Status: Gagal membaca data dari runner",
+      })[status] || "Status: —";
     const cpuPct = res.cpu?.load_percent;
     setText("[data-res-cpu-percent]", cpuPct == null ? "—" : `${Number(cpuPct).toFixed(1)} %`);
     bar("[data-res-cpu-bar]", cpuPct);
@@ -64,6 +71,7 @@
         ? `${res.cpu?.count ?? "—"} core tersedia · sampel beban belum tersedia — CPU runner hanya dapat dibaca saat sesi berjalan`
         : `${res.cpu?.count ?? "—"} core · beban CPU dari sampel runner`
     );
+    setText("[data-res-cpu-status]", statusText(res.cpu?.status));
 
     const ram = res.ram || {};
     setText("[data-res-ram-percent]", ram.used_percent == null ? "—" : `${Number(ram.used_percent).toFixed(1)} %`);
@@ -74,6 +82,7 @@
         ? `Kapasitas ${fmtBytes(ram.total_bytes)} (standar runner windows-latest) · pemakaian terbaca saat sesi aktif`
         : `${fmtBytes(ram.used_bytes)} terpakai dari ${fmtBytes(ram.total_bytes)}`
     );
+    setText("[data-res-ram-status]", statusText(ram.status));
 
     const disk = res.disk || {};
     setText("[data-res-disk-percent]", disk.used_percent == null ? "—" : `${Number(disk.used_percent).toFixed(1)} %`);
@@ -82,14 +91,15 @@
       "[data-res-disk-detail]",
       disk.used_bytes == null
         ? `Kapasitas ${fmtBytes(disk.total_bytes)} (standar runner windows-latest) · pemakaian terbaca saat sesi aktif`
-        : `${fmtBytes(disk.used_bytes)} terpakai dari ${fmtBytes(disk.total_bytes)}`
+        : `${fmtBytes(disk.used_bytes)} terpakai dari ${fmtBytes(disk.total_bytes)} · sisa ${fmtBytes(disk.free_bytes)}`
     );
+    setText("[data-res-disk-status]", statusText(disk.status));
 
     const sourceNode = document.querySelector("[data-res-source]");
     if (sourceNode) {
       sourceNode.textContent =
         res.source === "runner" && res.sampled_at
-          ? `Sampel resource aktual dari runner RDP · terakhir diperbarui ${formatDateTime(res.sampled_at)} · diperbarui berkala oleh runner selama sesi berjalan.`
+          ? `Sampel resource aktual dari mesin runner GitHub-hosted tempat RDP berjalan (bukan proses RDP di dalamnya) · terakhir diperbarui ${formatDateTime(res.sampled_at)} · diperbarui berkala oleh runner selama sesi berjalan.`
           : "Belum ada sampel resource — panel tidak mengarang angka. Kapasitas memakai standar runner GitHub-hosted windows-latest; pemakaian aktual terbaca setelah sesi RDP aktif.";
     }
 

@@ -47,6 +47,14 @@ def tick(app) -> dict[str, list[int]]:
             rdp.refresh_storage_caches()
         except Exception:
             logger.exception("rdp_scheduler: refresh_storage_caches gagal")
+        try:
+            # Backup otomatis (opt-in per pengguna) berjalan di backend:
+            # tidak bergantung browser, dengan klaim DB anti-ganda.
+            from . import backup as backup_service
+
+            backup_service.maybe_auto_backups()
+        except Exception:
+            logger.exception("rdp_scheduler: maybe_auto_backups gagal")
     return result
 
 

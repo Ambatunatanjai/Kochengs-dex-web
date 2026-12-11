@@ -163,6 +163,11 @@ class Config:
     CONNECTION_FILE = "connection.json"
     MARKER_FILE = ".kochengsdex.json"
     RDP_REPO_DESCRIPTION = "Kochengsdex RDP session yang dikelola otomatis oleh Web Control Panel."
+    # Versi template yang diunggah ke repository pengguna. Repository dengan
+    # marker versi lebih lama otomatis diunggah ulang pada START/sync
+    # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
+    # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
+    RDP_TEMPLATE_VERSION = 2
 
     # --- Operasi ----------------------------------------------------------
     PROVISION_ASYNC = env_bool("PROVISION_ASYNC", True)

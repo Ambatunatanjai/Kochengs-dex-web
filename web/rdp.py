@@ -970,18 +970,31 @@ def resources_payload(user_id: int) -> dict[str, Any]:
     persistent_used = persistent["size_bytes"]
 
     active = bool(row and _session_is_active(row))
+
+    def _read_status(available: bool) -> str:
+        if not active:
+            return "no_session"
+        if not available:
+            return "unavailable"
+        sampled = db.parse_iso(sampled_at)
+        if sampled and (db.utcnow() - sampled) > timedelta(minutes=10):
+            return "stale"
+        return "ok"
+
     return {
         "sampled_at": sampled_at if has_metrics else None,
         "source": "runner" if has_metrics else "standard",
         "cpu": {
             "load_percent": round(float(cpu_load), 1) if cpu_load is not None else None,
             "count": int(cpu_count) if cpu_count else std_cpu,
+            "status": _read_status(cpu_load is not None),
             "capacity_label": f"{int(cpu_count) if cpu_count else std_cpu} core (runner windows-latest)",
         },
         "ram": {
             "total_bytes": int(ram_total) if ram_total else std_ram,
             "free_bytes": int(ram_free) if ram_free is not None else None,
             "used_bytes": ram_used,
+            "status": _read_status(ram_used is not None),
             "used_percent": _percent(ram_used, int(ram_total) if ram_total else std_ram)
             if ram_used is not None
             else None,
@@ -990,6 +1003,7 @@ def resources_payload(user_id: int) -> dict[str, Any]:
             "total_bytes": int(disk_total) if disk_total else std_disk,
             "free_bytes": int(disk_free) if disk_free is not None else None,
             "used_bytes": disk_used,
+            "status": _read_status(disk_used is not None),
             "used_percent": _percent(disk_used, int(disk_total) if disk_total else std_disk)
             if disk_used is not None
             else None,
@@ -1150,11 +1164,20 @@ def _marker_payload() -> bytes:
     return json.dumps(
         {
             "managed_by": "kochengsdex-web-control-panel",
-            "template_version": 1,
+            "template_version": int(_cfg("RDP_TEMPLATE_VERSION", 2) or 2),
             "installed_at": db.iso(),
         },
         indent=2,
     ).encode("utf-8")
+
+
+def _marker_version(marker_text: str | None) -> int:
+    if not marker_text:
+        return 0
+    try:
+        return int((json.loads(marker_text) or {}).get("template_version") or 0)
+    except (ValueError, TypeError):
+        return 0
 
 
 def ensure_repository(
@@ -1199,6 +1222,13 @@ def ensure_repository(
 
     marker = client.get_file_text(full_name, current_app.config["MARKER_FILE"])
     managed = marker is not None
+    # Template lama (marker versi kecil) WAJIB diunggah ulang agar perbaikan
+    # setup.ps1/workflow sampai ke repository pengguna yang sudah terprovision.
+    # Upload memakai git tree dengan base_tree sehingga file pengguna lain
+    # (termasuk persistent-data/ dan metrics.json) tidak terhapus.
+    outdated_template = managed and _marker_version(marker) < int(
+        current_app.config.get("RDP_TEMPLATE_VERSION", 2) or 2
+    )
     if not managed and not created:
         size = int(repo.get("size") or 0)
         if size > 0:
@@ -1207,7 +1237,7 @@ def ensure_repository(
                 "Pilih nama repository berbeda agar file Anda tidak tertimpa."
             )
 
-    needs_upload = created or force_upload or config["setup_state"] != "provisioned"
+    needs_upload = created or force_upload or outdated_template or config["setup_state"] != "provisioned"
     if not needs_upload:
         workflow = client.get_workflow(full_name, current_app.config["RDP_WORKFLOW_FILE"])
         if workflow is None or client.get_file_text(full_name, "scripts/setup.ps1") is None:

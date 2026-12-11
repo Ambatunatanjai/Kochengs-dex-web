@@ -193,11 +193,15 @@ def backup_page():
     except Exception:
         current_app.logger.exception("Gagal memuat daftar backup")
         error = "Daftar backup tidak dapat dimuat saat ini. Silakan coba lagi."
+    latest = listing.get("backups", [{}])[0] if listing.get("backups") else {}
     return render_template(
         "backup.html",
         backups=listing.get("backups", []),
         total_backups=listing.get("total_backups", 0),
         total_bytes=listing.get("total_bytes", 0),
+        latest_backup_at=latest.get("created_at") if latest else None,
+        persistent=rdp.persistent_payload(g.user["id"]),
+        backup_prefs=backup_service.backup_preferences(g.user["id"]),
         session_active=bool(listing.get("session_active")),
         backup_error=error,
         active_page="backup",
@@ -483,6 +487,29 @@ def _native_backup_action(action: str):
     except EncryptionError:
         current_app.logger.exception("Aksi backup native gagal (enkripsi)")
         flash("Kredensial tidak dapat dibuka. Simpan ulang konfigurasi di Settings.", "error")
+    return redirect(url_for("dashboard.backup_page"))
+
+
+@bp.post("/backup/preferences")
+@security.login_required
+@limiter.limit("10 per minute")
+def backup_preferences_native():
+    try:
+        prefs = backup_service.set_backup_preferences(
+            g.user["id"],
+            {
+                "enabled": request.form.get("backup_auto_enabled", ""),
+                "interval_hours": request.form.get("backup_auto_interval_hours", ""),
+            },
+        )
+        flash(
+            "Backup otomatis aktif. Sistem akan membuat backup berkala di backend."
+            if prefs["auto_enabled"]
+            else "Backup otomatis nonaktif.",
+            "success",
+        )
+    except rdp.ConfigError as exc:
+        flash(str(exc), "error")
     return redirect(url_for("dashboard.backup_page"))
 
 
@@ -922,6 +949,25 @@ def save_rdp_preferences():
 @api_errors
 def api_backups():
     return jsonify({"ok": True, **backup_service.list_backups(g.user["id"])})
+
+
+@bp.post("/api/backups/preferences")
+@security.login_required
+@limiter.limit("10 per minute")
+@api_errors
+def api_backup_preferences():
+    prefs = backup_service.set_backup_preferences(g.user["id"], _payload())
+    return jsonify(
+        {
+            "ok": True,
+            "preferences": prefs,
+            "message": (
+                "Backup otomatis aktif. Sistem akan membuat backup berkala di backend."
+                if prefs["auto_enabled"]
+                else "Backup otomatis nonaktif."
+            ),
+        }
+    )
 
 
 @bp.post("/api/backups/create")

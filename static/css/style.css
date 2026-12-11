@@ -1477,3 +1477,6 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 @media (max-width: 560px) {
   .duration-select-row select { min-width: 0; flex: 1; }
 }
+.backup-summary { margin-bottom: 20px; }
+.backup-summary-value { font-size: 1.35rem; overflow-wrap: anywhere; }
+.resource-read-status { color: var(--accent-2); }

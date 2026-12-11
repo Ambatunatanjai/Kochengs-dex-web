@@ -43,7 +43,7 @@ def test_pages_separated_and_nav_links(app, client, fake_github):
     assert "data-activity-list" in activity
 
     backup = client.get("/backup").get_data(as_text=True)
-    assert "Buat Backup Sekarang" in backup
+    assert "Buat Backup" in backup
 
 
 def test_preferences_endpoint_and_start_uses_preferences(app, client, fake_github):
@@ -218,3 +218,119 @@ def test_activity_page_filters_by_level_source_and_query(app, client, fake_githu
 
     warnings = client.get("/api/activity?level=warning").get_json()["activity"]
     assert [row["message"] for row in warnings] == ["Auto-run dijalankan"]
+
+
+def test_setup_script_syncs_downloads_and_detects_changes():
+    """Regresi bug utama: Downloads tidak termasuk sumber sinkronisasi, dan
+    snapshot hanya berkala sehingga file baru hilang saat STOP cepat."""
+    from pathlib import Path
+
+    setup = (Path(__file__).resolve().parent.parent / "rdp" / "scripts" / "setup.ps1").read_text(encoding="utf-8")
+    assert "C:\\Users\\$user\\Downloads" in setup
+    assert "C:\\Users\\$user\\Desktop" in setup
+    assert "C:\\Users\\$user\\Documents" in setup
+    assert "Get-PersistentFingerprint" in setup
+    # Loop memeriksa perubahan tiap 15 detik (bukan hanya snapshot berkala).
+    assert "Min(15" in setup
+
+
+def test_outdated_template_is_reuploaded_on_start(app, client, fake_github):
+    """Repository lama dengan marker template v1 menerima setup.ps1 baru
+    pada START berikutnya, tanpa menimpa connection.json/persistent-data."""
+    import json as _json
+
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    fake_github.seed_repo(
+        FULL_NAME,
+        files={
+            ".kochengsdex.json": _json.dumps({"managed_by": "x", "template_version": 1}),
+            "scripts/setup.ps1": "OLD-TEMPLATE",
+            ".github/workflows/kochengsdex-rdp.yml": "x",
+            "connection.json": "sentinel-connection",
+            "persistent-data/downloads/test-persistent.txt": "isi-file",
+        },
+    )
+    with app.app_context():
+        db.execute("UPDATE rdp_configs SET setup_state = 'provisioned' WHERE user_id = ?", (user_id,))
+
+    start_plain(client, csrf, duration_minutes=60)
+
+    files = fake_github.files[FULL_NAME]
+    assert "Downloads" in files["scripts/setup.ps1"].decode()
+    marker = _json.loads(files[".kochengsdex.json"])
+    assert marker["template_version"] == 2
+    assert files["connection.json"] == b"sentinel-connection"
+    assert files["persistent-data/downloads/test-persistent.txt"] == b"isi-file"
+
+
+def test_resources_status_unavailable_then_ok_then_stale(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    start_plain(client, csrf, duration_minutes=60)
+
+    active_no_metrics = client.get("/api/status").get_json()["resources"]
+    assert active_no_metrics["session"]["active"] is True
+    assert active_no_metrics["cpu"]["status"] == "unavailable"
+    assert active_no_metrics["cpu"]["load_percent"] is None
+
+    fake_github.mark_ready(FULL_NAME)
+    ok = client.get("/api/status").get_json()["resources"]
+    assert ok["cpu"]["status"] == "ok"
+    assert ok["ram"]["status"] == "ok"
+    assert ok["session"]["ip"] == "100.99.1.2"
+
+    from datetime import datetime, timedelta, timezone
+
+    stale_at = (datetime.now(timezone.utc) - timedelta(minutes=30)).isoformat(timespec="seconds")
+    with app.app_context():
+        db.execute("UPDATE rdp_sessions SET runner_metrics_at = ? WHERE user_id = ?", (stale_at, user_id))
+    stale = client.get("/api/status").get_json()["resources"]
+    assert stale["ram"]["status"] == "stale"
+
+
+def test_backup_auto_preferences_and_scheduler_creation(app, client, fake_github):
+    from web import backup as backup_service
+
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    fake_github.seed_repo(FULL_NAME, files={"persistent-data/downloads/test-persistent.txt": "isi"})
+
+    bad = client.post(
+        "/api/backups/preferences",
+        json={"enabled": True, "interval_hours": 7},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad.status_code == 400
+
+    saved = client.post(
+        "/api/backups/preferences",
+        json={"enabled": True, "interval_hours": 6},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["preferences"]["auto_enabled"] is True
+
+    with app.app_context():
+        created = backup_service.maybe_auto_backups()
+        assert len(created) == 1
+        # Klaim DB: panggilan berikutnya dalam interval yang sama tidak membuat duplikat.
+        assert backup_service.maybe_auto_backups() == []
+        row = db.query_one("SELECT backup_auto_last_at FROM rdp_configs WHERE user_id = ?", (user_id,))
+        assert row["backup_auto_last_at"]
+
+
+def test_backup_page_shows_summary_and_auto_settings(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+    fake_github.seed_repo(
+        FULL_NAME, files={"persistent-data/a.txt": "x", "backups/backup-20260101-010203.zip": "zip-bytes"}
+    )
+
+    body = client.get("/backup").get_data(as_text=True)
+    assert "Backup Terakhir" in body
+    assert "Ukuran Data Tersimpan" in body
+    assert "Jumlah Backup" in body
+    assert "backup-20260101-010203.zip" in body
+    assert "Backup Otomatis" in body
+    assert "Buat Backup" in body

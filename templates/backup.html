@@ -15,22 +15,41 @@
 <div class="alert alert-warning" role="status">{{ backup_error }}</div>
 {% endif %}
 
+<section class="resource-grid backup-summary" aria-label="Ringkasan backup">
+  <article class="card resource-card">
+    <span class="card-kicker">Backup Terakhir</span>
+    <h2 class="backup-summary-value">{{ latest_backup_at|human_dt if latest_backup_at else 'Belum ada' }}</h2>
+    <p class="inline-hint">Waktu backup terbaru yang tersimpan di repository Anda.</p>
+  </article>
+  <article class="card resource-card">
+    <span class="card-kicker">Ukuran Data Tersimpan</span>
+    <h2 class="backup-summary-value">{{ ((persistent.size_bytes or 0) / 1048576)|round(2) if persistent.size_bytes is not none else '—' }} MB</h2>
+    <p class="inline-hint">Data RDP yang tersimpan sekarang (batas {{ persistent.max_mb }} MB). Backup adalah salinannya.</p>
+  </article>
+  <article class="card resource-card">
+    <span class="card-kicker">Jumlah Backup</span>
+    <h2 class="backup-summary-value">{{ total_backups }}</h2>
+    <p class="inline-hint">Total arsip backup yang tersedia untuk dipulihkan.</p>
+  </article>
+</section>
+
 <section class="card">
   <div class="card-head">
     <div>
-      <span class="card-kicker">Buat Backup</span>
-      <h2>Arsipkan data tersimpan saat ini</h2>
+      <span class="card-kicker">1 · Buat Backup</span>
+      <h2>Cadangkan data RDP Anda</h2>
     </div>
     <span class="badge" data-tone="{{ 'warn' if session_active else 'idle' }}">{{ 'Sesi aktif' if session_active else 'Siap' }}</span>
   </div>
   <p class="control-note">
-    Backup dibuat dari isi <span class="mono">persistent-data/</span> pada repository Anda saat ini juga — bukan angka contoh.
-    Pembuatan, pemulihan, dan penghapusan dinonaktifkan saat sesi RDP aktif agar salinan konsisten dan tidak tertimpa snapshot runner.
+    Tekan satu tombol untuk membuat salinan seluruh file RDP yang tersimpan. Data yang dicadangkan adalah file asli
+    di repository Anda saat ini juga — bukan sekadar nama file. Pembuatan, pemulihan, dan penghapusan dinonaktifkan
+    saat sesi RDP aktif agar hasil salinan konsisten.
   </p>
   <form method="post" action="{{ url_for('dashboard.backup_create_native') }}" data-backup-create-form>
     <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
     <div class="form-row">
-      <button class="btn btn-primary btn-lg" type="submit" data-backup-create {% if session_active %}disabled{% endif %}>Buat Backup Sekarang</button>
+      <button class="btn btn-primary btn-lg" type="submit" data-backup-create {% if session_active %}disabled{% endif %}>Buat Backup</button>
       <span class="inline-hint" data-backup-status aria-live="polite">
         {% if session_active %}Hentikan sesi di halaman Kontrol RDP terlebih dahulu untuk mengelola backup.{% endif %}
       </span>
@@ -41,11 +60,44 @@
 <section class="card">
   <div class="card-head">
     <div>
-      <span class="card-kicker">Daftar Backup</span>
-      <h2>Arsip di repository Anda</h2>
+      <span class="card-kicker">Backup Otomatis</span>
+      <h2>Cadangan berkala oleh sistem</h2>
+    </div>
+    <span class="badge" data-tone="{{ 'ok' if backup_prefs.auto_enabled else 'idle' }}">{{ 'Aktif' if backup_prefs.auto_enabled else 'Nonaktif' }}</span>
+  </div>
+  <p class="control-note">Bila aktif, server membuat backup secara berkala di backend — tetap berjalan walau browser Anda ditutup. Backup dibuat dari data tersimpan terbaru, dan dilewati selama sesi RDP aktif.</p>
+  <form method="post" action="{{ url_for('dashboard.backup_preferences_native') }}" data-backup-prefs-form>
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <div class="form-grid">
+      <label class="checkbox-field">
+        <input type="checkbox" name="backup_auto_enabled" value="1" data-backup-auto-toggle {% if backup_prefs.auto_enabled %}checked{% endif %}>
+        <span><strong>Aktifkan backup otomatis</strong><span>Server membuat backup sesuai interval di samping.</span></span>
+      </label>
+      <label class="field">
+        <span class="field-label">Interval backup</span>
+        <select name="backup_auto_interval_hours" data-backup-auto-interval>
+          {% for hours in backup_prefs.intervals %}
+          <option value="{{ hours }}" {% if backup_prefs.interval_hours == hours %}selected{% endif %}>Setiap {{ hours }} jam</option>
+          {% endfor %}
+        </select>
+      </label>
+    </div>
+    <div class="form-row">
+      <button class="btn btn-primary" type="submit" data-backup-prefs-save>Simpan pengaturan backup otomatis</button>
+      <span class="inline-hint" data-backup-prefs-status aria-live="polite"></span>
+    </div>
+  </form>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">2 · Pulihkan atau Hapus</span>
+      <h2>Backup yang tersedia</h2>
     </div>
     <span class="badge" data-tone="idle" data-backups-total>{{ total_backups }} backup · {{ (total_bytes / 1048576)|round(2) }} MB</span>
   </div>
+  <p class="inline-hint">Tekan <strong>Pulihkan</strong> untuk mengembalikan data dari arsip tersebut (data saat ini yang sejenis akan tertimpa — Anda akan diminta konfirmasi). Tekan <strong>Hapus</strong> untuk membuang arsip yang tidak diperlukan.</p>
 
   {% if backups %}
   <div class="table-wrap">

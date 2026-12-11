@@ -32,7 +32,7 @@ if ([int]::TryParse($env:PERSISTENT_MAX_MB, [ref]$parsedMaxMB) -and $parsedMaxMB
   $PersistentMaxMB = [Math]::Min($parsedMaxMB, 1000)
 }
 $PersistentMaxBytes  = [long]$PersistentMaxMB * 1MB
-$PersistentFileMax   = 25MB
+$PersistentFileMax   = 50MB
 $PersistentSyncMin   = 5
 $parsedSyncMin = 0
 if ([int]::TryParse($env:PERSISTENT_SYNC_MINUTES, [ref]$parsedSyncMin) -and $parsedSyncMin -gt 0) {
@@ -74,11 +74,37 @@ function Push-RepoChanges {
 }
 
 function Get-PersistentSources {
+  # Semua folder profil penting pengguna ikut tersimpan — termasuk Downloads
+  # (folder yang paling sering dipakai menyimpan file hasil unduhan/kerja).
   return @(
     @{ Name = "kochengsdex-data"; Path = "C:\KochengsdexData" },
     @{ Name = "desktop"; Path = "C:\Users\$user\Desktop" },
-    @{ Name = "documents"; Path = "C:\Users\$user\Documents" }
+    @{ Name = "documents"; Path = "C:\Users\$user\Documents" },
+    @{ Name = "downloads"; Path = "C:\Users\$user\Downloads" },
+    @{ Name = "pictures"; Path = "C:\Users\$user\Pictures" },
+    @{ Name = "music"; Path = "C:\Users\$user\Music" },
+    @{ Name = "videos"; Path = "C:\Users\$user\Videos" }
   )
+}
+
+function Get-PersistentFingerprint {
+  # Sidik jari isi folder sumber (jumlah file + waktu tulis terbaru) untuk
+  # mendeteksi perubahan hampir real-time tanpa FileSystemWatcher: loop
+  # utama memeriksa ini setiap 15 detik dan menyinkronkan segera setelah
+  # perubahan terdeteksi, jauh sebelum sesi dihentikan manual.
+  $count = 0
+  $latestTicks = [long]0
+  foreach ($source in (Get-PersistentSources)) {
+    if (-not (Test-Path $source.Path)) { continue }
+    foreach ($file in (Get-ChildItem -Path $source.Path -Recurse -File -Force -ErrorAction SilentlyContinue)) {
+      if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
+      $count++
+      if ($file.LastWriteTimeUtc.Ticks -gt $latestTicks) { $latestTicks = $file.LastWriteTimeUtc.Ticks }
+      if ($count -ge 20000) { break }
+    }
+    if ($count -ge 20000) { break }
+  }
+  return "$count|$latestTicks"
 }
 
 function Sync-PersistentData {
@@ -101,9 +127,10 @@ function Sync-PersistentData {
     # file dilewati agar snapshot tidak menembus batas repo GitHub.
     $selected = @()
     $total = [long]0
+    $skipped = 0
     foreach ($candidate in ($candidates | Sort-Object Length)) {
-      if ($candidate.Length -gt $PersistentFileMax) { continue }
-      if ($total + $candidate.Length -gt $PersistentMaxBytes) { continue }
+      if ($candidate.Length -gt $PersistentFileMax) { $skipped++; continue }
+      if ($total + $candidate.Length -gt $PersistentMaxBytes) { $skipped++; continue }
       $selected += $candidate
       $total += $candidate.Length
     }
@@ -117,10 +144,12 @@ function Sync-PersistentData {
       if (-not (Test-Path $folder)) { New-Item -ItemType Directory -Path $folder -Force | Out-Null }
       Copy-Item -Path $item.FullName -Destination $destination -Force -ErrorAction SilentlyContinue
     }
-    Write-Ok "persistent snapshot: $($selected.Count) file(s), $([Math]::Round($total / 1MB, 2)) MB (limit $PersistentMaxMB MB)"
+    Write-Ok "persistent snapshot: $($selected.Count) file(s), $([Math]::Round($total / 1MB, 2)) MB (limit $PersistentMaxMB MB, dilewati $skipped file karena batas ukuran)"
     Set-Location $RepoRoot
     git add -- $PersistentDirName
     Push-RepoChanges "${BrandName}: persistent data snapshot"
+    $script:PersistentFingerprint = Get-PersistentFingerprint
+    $script:PersistentLastSync = Get-Date
   } catch {
     Write-Skip "persistent snapshot failed and was skipped: $($_.Exception.Message)"
   }
@@ -132,6 +161,13 @@ function Get-RunnerMetrics {
     $processor = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
     if ($processor -and $null -ne $processor.LoadPercentage) { $cpuLoad = [int]$processor.LoadPercentage }
   } catch { }
+  if ($null -eq $cpuLoad) {
+    # Fallback: LoadPercentage WMI kadang kosong; counter performa 1 sampel.
+    try {
+      $sample = (Get-Counter '\Processor(_Total)\% Processor Time' -MaxSamples 1 -ErrorAction Stop).CounterSamples[0].CookedValue
+      if ($null -ne $sample) { $cpuLoad = [int][Math]::Round([Math]::Min(100, [Math]::Max(0, $sample))) }
+    } catch { }
+  }
   $ramTotal = [long]0
   $ramFree = [long]0
   try {
@@ -719,22 +755,32 @@ Connect with ``mstsc /v:${ip}:$RdpPort``.
 }
 
 Write-Step "Desktop is live for $minutes minutes"
-# Snapshot awal menangkap file yang dibuat selama setup; snapshot berkala
-# membatasi kehilangan bila sesi dihentikan mendadak (STOP/cancel oleh
-# GitHub dapat memotong snapshot akhir).
+# Snapshot awal menangkap file yang dibuat selama setup. Selama sesi
+# berjalan, perubahan folder pengguna dideteksi setiap 15 detik dan
+# langsung disinkronkan (jeda minimum 45 detik antar-sinkron), sehingga
+# file yang baru dibuat tetap tersimpan walaupun sesi segera di-STOP —
+# tidak lagi bergantung pada snapshot berkala semata.
 Sync-PersistentData
 Update-RunnerMetrics
-$lastPersistentSync = Get-Date
+$lastPersistentSync = $script:PersistentLastSync
+if ($null -eq $lastPersistentSync) { $lastPersistentSync = Get-Date }
+$lastAliveMinute = -1
 while ($true) {
   $remaining = $expires - (Get-Date).ToUniversalTime()
   if ($remaining.TotalSeconds -le 0) { break }
   $left = [int][Math]::Ceiling($remaining.TotalMinutes)
-  Write-Host "[Kochengsdex] session alive, $left minute(s) left"
-  Start-Sleep -Seconds ([Math]::Min(60, [int][Math]::Max(1, $remaining.TotalSeconds)))
-  if (((Get-Date) - $lastPersistentSync).TotalMinutes -ge $PersistentSyncMin) {
+  if ($left -ne $lastAliveMinute) {
+    Write-Host "[Kochengsdex] session alive, $left minute(s) left"
+    $lastAliveMinute = $left
+  }
+  Start-Sleep -Seconds ([Math]::Min(15, [int][Math]::Max(1, $remaining.TotalSeconds)))
+  $changed = $PersistentEnabled -and ((Get-PersistentFingerprint) -ne $script:PersistentFingerprint)
+  $sinceSync = ((Get-Date) - $lastPersistentSync).TotalSeconds
+  if (($changed -and $sinceSync -ge 45) -or ($sinceSync -ge ($PersistentSyncMin * 60))) {
     Sync-PersistentData
     Update-RunnerMetrics
-    $lastPersistentSync = Get-Date
+    $lastPersistentSync = $script:PersistentLastSync
+    if ($null -eq $lastPersistentSync) { $lastPersistentSync = Get-Date }
   }
 }
 # Snapshot akhir sebelum runner dimatikan (hanya tercapai bila loop habis

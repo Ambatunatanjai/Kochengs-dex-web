@@ -68,6 +68,7 @@
     </div>
     <div class="resource-bar" aria-hidden="true"><span data-res-cpu-bar style="width: {{ resources.cpu.load_percent or 0 }}%"></span></div>
     <p class="inline-hint" data-res-cpu-detail>{{ resources.cpu.count }} core tersedia · {{ 'beban CPU dari sampel runner' if resources.cpu.load_percent is not none else 'sampel beban belum tersedia — CPU runner hanya dapat dibaca saat sesi berjalan' }}</p>
+    <p class="inline-hint resource-read-status" data-res-cpu-status>Status: {{ {'ok': 'Terbaca dari runner', 'stale': 'Data terakhir mungkin kedaluwarsa', 'no_session': 'RDP belum berjalan', 'unavailable': 'Gagal membaca dari runner'}.get(resources.cpu.status, '—') }}</p>
   </article>
 
   <article class="card resource-card">
@@ -86,6 +87,7 @@
       Kapasitas {{ (resources.ram.total_bytes / 1073741824)|round(2) }} GB (standar runner windows-latest) · pemakaian terbaca saat sesi aktif
       {% endif %}
     </p>
+    <p class="inline-hint resource-read-status" data-res-ram-status>Status: {{ {'ok': 'Terbaca dari runner', 'stale': 'Data terakhir mungkin kedaluwarsa', 'no_session': 'RDP belum berjalan', 'unavailable': 'Gagal membaca dari runner'}.get(resources.ram.status, '—') }}</p>
   </article>
 
   <article class="card resource-card">
@@ -99,16 +101,17 @@
     <div class="resource-bar" aria-hidden="true"><span data-res-disk-bar style="width: {{ resources.disk.used_percent or 0 }}%"></span></div>
     <p class="inline-hint" data-res-disk-detail>
       {% if resources.disk.used_bytes is not none %}
-      {{ (resources.disk.used_bytes / 1073741824)|round(2) }} GB terpakai dari {{ (resources.disk.total_bytes / 1073741824)|round(2) }} GB
+      {{ (resources.disk.used_bytes / 1073741824)|round(2) }} GB terpakai dari {{ (resources.disk.total_bytes / 1073741824)|round(2) }} GB · sisa {{ (resources.disk.free_bytes / 1073741824)|round(2) }} GB
       {% else %}
       Kapasitas {{ (resources.disk.total_bytes / 1073741824)|round(2) }} GB (standar runner windows-latest) · pemakaian terbaca saat sesi aktif
       {% endif %}
     </p>
+    <p class="inline-hint resource-read-status" data-res-disk-status>Status: {{ {'ok': 'Terbaca dari runner', 'stale': 'Data terakhir mungkin kedaluwarsa', 'no_session': 'RDP belum berjalan', 'unavailable': 'Gagal membaca dari runner'}.get(resources.disk.status, '—') }}</p>
   </article>
 </section>
 <p class="inline-hint resource-source" data-res-source>
   {% if resources.source == 'runner' %}
-  Sampel resource aktual dari runner RDP · terakhir diperbarui {{ resources.sampled_at|human_dt }} · diperbarui berkala oleh runner selama sesi berjalan.
+  Sampel resource aktual dari mesin runner GitHub-hosted tempat RDP berjalan (bukan proses RDP di dalamnya) · terakhir diperbarui {{ resources.sampled_at|human_dt }} · diperbarui berkala oleh runner selama sesi berjalan.
   {% else %}
   Belum ada sampel resource — panel tidak mengarang angka. Kapasitas memakai standar runner GitHub-hosted windows-latest; pemakaian aktual terbaca setelah sesi RDP aktif.
   {% endif %}

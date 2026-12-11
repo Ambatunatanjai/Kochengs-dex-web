@@ -177,9 +177,34 @@
     }
   }
 
+  async function handlePrefs(event) {
+    event.preventDefault();
+    const form = event.target;
+    const button = form.querySelector("[data-backup-prefs-save]");
+    const done = busy(button, "Menyimpan…");
+    try {
+      const data = await api("/api/backups/preferences", {
+        method: "POST",
+        body: {
+          enabled: Boolean(form.querySelector("[data-backup-auto-toggle]")?.checked),
+          interval_hours: Number(form.querySelector("[data-backup-auto-interval]")?.value),
+        },
+      });
+      const status = form.querySelector("[data-backup-prefs-status]");
+      if (status) status.textContent = data.message || "Pengaturan backup otomatis disimpan.";
+      toast(data.message || "Pengaturan backup otomatis disimpan.", "success");
+    } catch (error) {
+      toast(error.message || "Pengaturan backup otomatis gagal disimpan.", "error");
+    } finally {
+      done();
+    }
+  }
+
   document.addEventListener("submit", (event) => {
     const form = event.target;
-    if (form.hasAttribute("data-backup-create-form")) {
+    if (form.hasAttribute("data-backup-prefs-form")) {
+      handlePrefs(event);
+    } else if (form.hasAttribute("data-backup-create-form")) {
       handleCreate(event);
     } else if (form.hasAttribute("data-backup-restore-form")) {
       const name = form.querySelector("[name='name']")?.value || "";

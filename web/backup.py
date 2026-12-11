@@ -15,8 +15,10 @@ from __future__ import annotations
 
 import io
 import re
+import threading
+import time
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from typing import Any
 
 from flask import current_app
@@ -25,6 +27,15 @@ from . import db, rdp
 from .github import GitHubError
 
 BACKUP_NAME_RE = re.compile(r"^backup-\d{8}-\d{6}(?:-\d+)?\.zip$")
+AUTO_INTERVALS_HOURS = (6, 12, 24, 48, 168)
+# Satu operasi backup/restore/hapus per proses dalam satu waktu; scheduler
+# dan klik manual tidak boleh berjalan bersamaan untuk data yang sama.
+_operation_lock = threading.Lock()
+_auto_next_check: dict[int, float] = {}
+
+
+def _col(row, name, default=None):
+    return rdp._col(row, name, default)
 
 
 def _backup_dir() -> str:
@@ -130,7 +141,16 @@ def _reject_if_session_active(user_id: int) -> None:
         )
 
 
-def create_backup(user_id: int) -> dict[str, Any]:
+def create_backup(user_id: int, automatic: bool = False) -> dict[str, Any]:
+    if not _operation_lock.acquire(blocking=False):
+        raise rdp.ConfigError("Operasi backup lain sedang berjalan. Coba lagi sebentar.")
+    try:
+        return _create_backup_locked(user_id, automatic=automatic)
+    finally:
+        _operation_lock.release()
+
+
+def _create_backup_locked(user_id: int, automatic: bool = False) -> dict[str, Any]:
     _reject_if_session_active(user_id)
     config = _config(user_id)
     full_name = _full_name(config)
@@ -170,13 +190,27 @@ def create_backup(user_id: int) -> dict[str, Any]:
 
     payload = buffer.getvalue()
     client.upload_files(full_name, {f"{_backup_dir()}/{name}": payload}, "Kochengsdex: backup persistent RDP data")
-    db.add_activity(user_id, f"Backup data RDP dibuat ({name}, {len(payload)} byte).", "success", "backup")
+    db.add_activity(
+        user_id,
+        ("Backup otomatis dibuat" if automatic else "Backup data RDP dibuat") + f" ({name}, {len(payload)} byte).",
+        "success",
+        "backup",
+    )
     rdp.security_audit(user_id, "backup_created", f"name={name} files={len(blobs)}")
     rdp._oplog("RDP_BACKUP_CREATED", user_id, files=len(blobs), size=len(payload))
     return {"name": name, "size_bytes": len(payload), "file_count": len(blobs)}
 
 
 def delete_backup(user_id: int, name: str) -> dict[str, Any]:
+    if not _operation_lock.acquire(blocking=False):
+        raise rdp.ConfigError("Operasi backup lain sedang berjalan. Coba lagi sebentar.")
+    try:
+        return _delete_backup_locked(user_id, name)
+    finally:
+        _operation_lock.release()
+
+
+def _delete_backup_locked(user_id: int, name: str) -> dict[str, Any]:
     _reject_if_session_active(user_id)
     name = validate_backup_name(name)
     config = _config(user_id)
@@ -196,6 +230,15 @@ def delete_backup(user_id: int, name: str) -> dict[str, Any]:
 
 
 def restore_backup(user_id: int, name: str) -> dict[str, Any]:
+    if not _operation_lock.acquire(blocking=False):
+        raise rdp.ConfigError("Operasi backup lain sedang berjalan. Coba lagi sebentar.")
+    try:
+        return _restore_backup_locked(user_id, name)
+    finally:
+        _operation_lock.release()
+
+
+def _restore_backup_locked(user_id: int, name: str) -> dict[str, Any]:
     _reject_if_session_active(user_id)
     name = validate_backup_name(name)
     config = _config(user_id)
@@ -245,3 +288,82 @@ def restore_backup(user_id: int, name: str) -> dict[str, Any]:
     rdp.security_audit(user_id, "backup_restored", f"name={name} files={len(files)}")
     rdp._oplog("RDP_BACKUP_RESTORED", user_id, files=len(files))
     return {"name": name, "restored_files": len(files)}
+
+
+def backup_preferences(user_id: int) -> dict[str, Any]:
+    config = rdp.get_config(user_id)
+    return {
+        "auto_enabled": bool(_col(config, "backup_auto_enabled", 0)) if config else False,
+        "interval_hours": int(_col(config, "backup_auto_interval_hours", 24) or 24) if config else 24,
+        "last_auto_at": _col(config, "backup_auto_last_at") if config else None,
+        "intervals": list(AUTO_INTERVALS_HOURS),
+    }
+
+
+def set_backup_preferences(user_id: int, data: dict[str, Any] | None) -> dict[str, Any]:
+    data = data if isinstance(data, dict) else {}
+    config = _config(user_id)
+    enabled = bool(_col(config, "backup_auto_enabled", 0))
+    if "enabled" in data or "auto_enabled" in data:
+        raw = data.get("enabled", data.get("auto_enabled"))
+        enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
+    interval = int(_col(config, "backup_auto_interval_hours", 24) or 24)
+    if "interval_hours" in data and data.get("interval_hours") not in (None, ""):
+        try:
+            interval = int(data["interval_hours"])
+        except (TypeError, ValueError) as exc:
+            raise rdp.ConfigError("Interval backup otomatis tidak valid.") from exc
+        if interval not in AUTO_INTERVALS_HOURS:
+            raise rdp.ConfigError("Interval backup otomatis harus salah satu: 6, 12, 24, 48, atau 168 jam.")
+    db.execute(
+        "UPDATE rdp_configs SET backup_auto_enabled = ?, backup_auto_interval_hours = ? WHERE user_id = ?",
+        (1 if enabled else 0, interval, user_id),
+    )
+    rdp.security_audit(user_id, "backup_auto_toggled", f"enabled={enabled} interval_hours={interval}")
+    return backup_preferences(user_id)
+
+
+def maybe_auto_backups(limit: int = 2) -> list[str]:
+    """Buat backup otomatis untuk pengguna yang mengaktifkannya (scheduler).
+
+    Throttle per proses 1 jam per pengguna + klaim atomik DB berdasarkan
+    backup_auto_last_at, sehingga tidak ada pembuatan ganda walau banyak
+    worker. Sesi aktif dilewati tanpa mengklaim (dicoba lagi pemeriksaan
+    berikutnya). Kegagalan dicatat di log server; tidak mengganggu tick lain.
+    """
+    created: list[str] = []
+    rows = db.query_all(
+        "SELECT user_id, backup_auto_interval_hours, backup_auto_last_at FROM rdp_configs "
+        "WHERE backup_auto_enabled = 1 ORDER BY user_id LIMIT ?",
+        (max(1, int(limit)) * 3,),
+    )
+    now_mono = time.monotonic()
+    for row in rows:
+        if len(created) >= limit:
+            break
+        user_id = int(row["user_id"])
+        if _auto_next_check.get(user_id, 0.0) > now_mono:
+            continue
+        _auto_next_check[user_id] = now_mono + 3600
+        if rdp._active_session_for(user_id):
+            continue
+        interval = int(_col(row, "backup_auto_interval_hours", 24) or 24)
+        cutoff = db.iso(db.utcnow() - timedelta(hours=max(1, interval)))
+        cursor = db.execute(
+            "UPDATE rdp_configs SET backup_auto_last_at = ? WHERE user_id = ? "
+            "AND (backup_auto_last_at IS NULL OR backup_auto_last_at <= ?)",
+            (db.iso(), user_id, cutoff),
+        )
+        if not cursor.rowcount:
+            continue
+        try:
+            result = create_backup(user_id, automatic=True)
+            created.append(result["name"])
+        except rdp.ConfigError:
+            # Mis. belum ada persistent data: bukan error keras; klaim sudah
+            # tercatat agar tidak dicoba berulang kali dalam interval ini.
+            continue
+        except Exception:
+            current_app.logger.warning("Backup otomatis gagal user=%s", user_id)
+            continue
+    return created
