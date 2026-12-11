@@ -207,12 +207,24 @@ def _agent_online(row, within_seconds: int = 45) -> bool:
     return bool(seen and (db.utcnow() - seen).total_seconds() <= within_seconds)
 
 
+def _agent_state(agent) -> tuple[str, str]:
+    """Label status agent yang jujur: belum terpasang / online / terputus."""
+    if agent is None:
+        return "not_installed", "Kocheng Runner belum terpasang"
+    if _agent_online(agent):
+        return "online", "Kocheng Runner online"
+    if not agent["last_seen_at"]:
+        return "not_connected", "Kocheng Runner belum terhubung"
+    return "disconnected", "Kocheng Runner terputus"
+
+
 def _status_payload(user) -> dict[str, Any]:
     user_id = int(user["id"])
     config = _ensure_bot_config(user_id)
     session = _active_session(user_id)
     latest = rdp.latest_session_row(user_id)
     agent = agent_tokens.token_for_session(int(session["id"])) if session else None
+    agent_state, agent_state_label = _agent_state(agent)
     started_at = config["bot_started_at"]
     started_dt = db.parse_iso(started_at)
     uptime = None
@@ -249,6 +261,8 @@ def _status_payload(user) -> dict[str, Any]:
         },
         "agent": {
             "online": _agent_online(agent),
+            "state": agent_state,
+            "state_label": agent_state_label,
             "last_seen_at": agent["last_seen_at"] if agent else None,
             "hostname": agent["hostname"] if agent else None,
             "version": agent["agent_version"] if agent else None,
@@ -411,6 +425,16 @@ def _upload_limit() -> int:
 @api_errors
 def api_bot_upload():
     user_id = int(g.user["id"])
+    # Guard eksplisit sebelum membaca file: di atas batas konfigurasi
+    # balas JSON yang jelas (bukan halaman error generik reverse proxy).
+    content_length = request.content_length or 0
+    if content_length > _upload_limit() + 2 * 1024 * 1024:
+        return jsonify(
+            {
+                "ok": False,
+                "error": f"Ukuran upload melebihi batas ({_upload_limit() // (1024 * 1024)} MB per file). Kecilkan arsip atau unggah beberapa file terpisah.",
+            }
+        ), 413
     logical_dir = normalize_logical_path(request.form.get("path", ""))
     files = request.files.getlist("files") or request.files.getlist("file")
     if not files:

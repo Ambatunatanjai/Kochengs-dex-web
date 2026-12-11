@@ -204,6 +204,15 @@ def test_agent_token_command_flow_and_status(app, client, fake_github):
         assert row["status"] == "completed"
 
 
+def test_agent_state_labels_are_honest(app, client, fake_github):
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    status = client.get("/api/bot/status").get_json()
+    assert status["agent"]["state"] == "not_installed"
+    assert "belum terpasang" in status["agent"]["state_label"]
+    assert status["agent"]["online"] is False
+
+
 def test_bot_command_requires_active_session(app, client, fake_github):
     _user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)

@@ -111,7 +111,10 @@ class KochRunner:
         self._bot_error: str | None = None
         self._bot_exit_code: int | None = None
         self._bot_started_at: str | None = None
+        self._bot_runtime: str | None = None
+        self._session_id = None
         self._auto_start_done = False
+        self._status_file = Path(config.get("config_dir") or ".") / "status.json"
 
     # -- logging/events ----------------------------------------------------
     def emit(self, line: str, stream: str = "system") -> None:
@@ -160,6 +163,25 @@ class KochRunner:
             "mem_mb": self._mem_mb(pid),
         }
 
+    def _write_status_file(self) -> None:
+        """Status lokal untuk GUI Kocheng Runner (tanpa token)."""
+        try:
+            payload = {
+                "version": AGENT_VERSION,
+                "connected": True,
+                "bot_status": self._bot_status,
+                "bot_pid": self._bot_proc.pid if self._bot_proc and self._bot_proc.poll() is None else None,
+                "bot_runtime": self._bot_runtime,
+                "session_id": self._session_id,
+                "run_id": self.run_id,
+                "updated_at": datetime.now(timezone.utc).isoformat(timespec="seconds"),
+            }
+            tmp = self._status_file.with_suffix(".tmp")
+            tmp.write_text(json.dumps(payload), encoding="utf-8")
+            tmp.replace(self._status_file)
+        except Exception:
+            pass
+
     def _flush_events(self) -> bool:
         """Kirim log+status+heartbeat. False bila token ditolak (401)."""
         try:
@@ -168,6 +190,8 @@ class KochRunner:
             )
         except Exception:
             return True
+        if result is not None:
+            self._write_status_file()
         return result is not None
 
     def flusher_loop(self) -> None:
@@ -212,12 +236,21 @@ class KochRunner:
         return self.project_dir / ".venv" / "Scripts" / "python.exe"
 
     def ensure_project_files(self) -> None:
-        """Salin project dari checkout repo bila restore persistent belum
-        menempatkannya (persistent nonaktif) — sumbernya tetap repo."""
+        """Cerminkan project dari File Manager (repo) ke direktori kerja.
+
+        Mirror penuh: isi lama direktori kerja (termasuk .venv/
+        node_modules basi dari sesi sebelumnya) diganti persis dengan
+        isi project di repository, sehingga file yang dijalankan selalu
+        sama dengan yang terlihat di File Manager website. Dependensi
+        dipasang ulang oleh ensure_deps setelah sinkronisasi ini.
+        """
         source = self.repo_root / "persistent-data" / "kochengsdex-data" / "bot-project"
         if source.is_dir() and self.repo_root.is_dir():
-            self.project_dir.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(source, self.project_dir, dirs_exist_ok=True)
+            if self.project_dir.exists():
+                shutil.rmtree(self.project_dir)
+            shutil.copytree(source, self.project_dir)
+            count = sum(1 for p in self.project_dir.rglob("*") if p.is_file())
+            self.emit(f"Project disinkronkan dari File Manager ({count} file).")
 
     def ensure_deps(self, runtime: str) -> None:
         if runtime == "node":
@@ -288,6 +321,7 @@ class KochRunner:
                 bufsize=1,
             )
             self._bot_proc = proc
+            self._bot_runtime = runtime
             self._bot_status = "running"
             self._bot_error = None
             self._bot_exit_code = None
@@ -426,6 +460,7 @@ class KochRunner:
             self.emit("Registrasi agent gagal; agent berhenti.", "stderr")
             return 1
         config = (registered or {}).get("config") or {}
+        self._session_id = (registered or {}).get("session_id")
         self.emit("Kocheng Runner connected.")
         flusher = threading.Thread(target=self.flusher_loop, daemon=True)
         flusher.start()

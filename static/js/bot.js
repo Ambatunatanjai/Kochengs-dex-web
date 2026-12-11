@@ -53,7 +53,7 @@
     if (pill) pill.dataset.tone = toneFor(bot.status);
     setText("[data-bot-uptime]", fmtUptime(bot.uptime_seconds));
     setText("[data-bot-error]", bot.error || "");
-    setText("[data-agent-state]", data.agent?.online ? "Online" : "Offline");
+    setText("[data-agent-state]", data.agent?.state_label || (data.agent?.online ? "Kocheng Runner online" : "Kocheng Runner terputus"));
     const ab = document.querySelector("[data-agent-badge]");
     if (ab) { ab.dataset.tone = data.agent?.online ? "ok" : "idle"; ab.textContent = data.agent?.hostname || "—"; }
     setText("[data-agent-detail]", data.agent?.online ? "Agent terhubung dari sesi RDP aktif." : `Heartbeat terakhir: ${data.agent?.last_seen_at ? fmtTime(data.agent.last_seen_at) : "belum pernah"}.`);
@@ -231,15 +231,20 @@
     };
     xhr.onload = () => {
       show(el.progressWrap, false);
-      try {
-        const data = JSON.parse(xhr.responseText || "{}");
-        if (xhr.status >= 200 && xhr.status < 300) {
-          toast(data.message || "Upload selesai.", "success");
-          loadFiles(state.path); loadStatus();
-        } else {
-          toast(data.error || "Upload gagal.", "error");
-        }
-      } catch { toast("Upload gagal.", "error"); }
+      let data = {};
+      try { data = JSON.parse(xhr.responseText || "{}"); } catch { data = {}; }
+      if (xhr.status >= 200 && xhr.status < 300) {
+        toast(data.message || "Upload selesai.", "success");
+        loadFiles(state.path); loadStatus();
+      } else {
+        // Tampilkan penyebab sebenarnya dari server bila tersedia;
+        // respons non-JSON (mis. dari reverse proxy) ditandai status HTTP-nya.
+        const serverMsg = data.error || data.message || "";
+        const hint = xhr.status === 413 ? " Ukuran file melebihi batas upload server." : "";
+        toast(serverMsg || `Upload gagal (HTTP ${xhr.status}).${hint}`, "error");
+        setText("[data-fm-progress-label]", serverMsg || `Upload gagal (HTTP ${xhr.status}).`);
+        show(el.progressWrap, true);
+      }
     };
     xhr.onerror = () => { show(el.progressWrap, false); toast("Upload gagal (jaringan).", "error"); };
     xhr.send(form);

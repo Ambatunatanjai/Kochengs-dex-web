@@ -328,6 +328,47 @@ function Optimize-RunnerDisk {
   }
 }
 
+function Install-KochRunner {
+  # Instalasi aplikasi Kocheng Runner yang terlihat oleh pengguna:
+  # binary agent disalin ke Program Files, shortcut Desktop + Start
+  # Menu menunjuk GUI status. Idempotent — dijalankan ulang setiap
+  # sesi dengan aman (file ditimpa, shortcut dibuat ulang).
+  try {
+    $installDir = "C:\Program Files\Kochengsdex\Kocheng Runner"
+    if (-not (Test-Path $installDir)) { New-Item -ItemType Directory -Path $installDir -Force | Out-Null }
+    $agentSource = Join-Path $RepoRoot "agent\koch-runner.py"
+    if (Test-Path $agentSource) { Copy-Item -Path $agentSource -Destination (Join-Path $installDir "koch-runner.py") -Force }
+    $guiSource = Join-Path $RepoRoot "agent\show-runner-status.ps1"
+    if (Test-Path $guiSource) { Copy-Item -Path $guiSource -Destination (Join-Path $installDir "show-runner-status.ps1") -Force }
+    $iconPath = Join-Path $installDir "koch-runner.ico"
+    $iconSource = Join-Path $RepoRoot "agent\koch-runner.ico"
+    if (Test-Path $iconSource) { Copy-Item -Path $iconSource -Destination $iconPath -Force }
+    $version = "1.0.0"
+    if (Test-Path $agentSource) {
+      $match = [regex]::Match((Get-Content $agentSource -Raw), 'AGENT_VERSION\s*=\s*"([^"]+)"')
+      if ($match.Success) { $version = $match.Groups[1].Value }
+    }
+    Set-Content -Path (Join-Path $installDir "version.txt") -Value $version -Encoding ASCII
+    $shell = New-Object -ComObject WScript.Shell
+    foreach ($target in @("C:\Users\Public\Desktop\Kocheng Runner.lnk", "C:\ProgramData\Microsoft\Windows\Start Menu\Programs\Kocheng Runner.lnk")) {
+      $targetDir = Split-Path -Parent $target
+      if (-not (Test-Path $targetDir)) { New-Item -ItemType Directory -Path $targetDir -Force | Out-Null }
+      $shortcut = $shell.CreateShortcut($target)
+      $shortcut.TargetPath = Join-Path $env:SystemRoot "System32\WindowsPowerShell\v1.0\powershell.exe"
+      $shortcut.Arguments = "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File ""$(Join-Path $installDir "show-runner-status.ps1")"""
+      $shortcut.WorkingDirectory = $installDir
+      if (Test-Path $iconPath) { $shortcut.IconLocation = "$iconPath,0" }
+      $shortcut.Description = "Kocheng Runner v$version - status agen bot (pengelolaan bot melalui website Kochengsdex)"
+      $shortcut.Save()
+    }
+    Write-Ok "Kocheng Runner installed ($installDir, version $version, Desktop + Start Menu shortcuts)"
+    return (Join-Path $installDir "koch-runner.py")
+  } catch {
+    Write-Skip "Kocheng Runner install step skipped: $($_.Exception.Message)"
+    return $null
+  }
+}
+
 function Start-KochRunner {
   if ([string]::IsNullOrWhiteSpace($env:BOT_AGENT_TOKEN) -or [string]::IsNullOrWhiteSpace($env:BOT_AGENT_URL)) {
     Write-Skip "Kocheng Runner not configured for this session (missing BOT_AGENT_TOKEN/BOT_AGENT_URL)."
@@ -358,7 +399,8 @@ function Start-KochRunner {
       if ($pyCmd) { $python = $pyCmd.Source; $pythonArgs = @("-3") }
     }
     if (-not $python) { throw "Python not found for Kocheng Runner." }
-    $agentScript = Join-Path $RepoRoot "agent\koch-runner.py"
+    $agentScript = Install-KochRunner
+    if (-not $agentScript -or -not (Test-Path $agentScript)) { $agentScript = Join-Path $RepoRoot "agent\koch-runner.py" }
     if (-not (Test-Path $agentScript)) { throw "Kocheng Runner script was not found in the repository." }
     Remove-Item -Path (Join-Path $agentDir "stop") -Force -ErrorAction SilentlyContinue
     $agentConfig = @{
