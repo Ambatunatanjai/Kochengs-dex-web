@@ -307,7 +307,7 @@
     const updatedAt = serverNow;
     setText(
       "[data-last-updated]",
-      `Diperbarui ${updatedAt ? updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}`
+      `Diperbarui ${updatedAt ? updatedAt.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }) : ""} WIB`
     );
     const current = data.session;
     const tone = statusTone(current);

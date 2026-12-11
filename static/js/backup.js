@@ -63,13 +63,15 @@
       if (backup.created_at) {
         const parsed = new Date(backup.created_at);
         if (!Number.isNaN(parsed.getTime())) {
-          dateCell.textContent = new Intl.DateTimeFormat("id-ID", {
-            day: "2-digit",
-            month: "short",
-            year: "numeric",
-            hour: "2-digit",
-            minute: "2-digit",
-          }).format(parsed);
+          dateCell.textContent =
+            new Intl.DateTimeFormat("id-ID", {
+              day: "2-digit",
+              month: "short",
+              year: "numeric",
+              hour: "2-digit",
+              minute: "2-digit",
+              timeZone: "Asia/Jakarta",
+            }).format(parsed) + " WIB";
         }
       }
       const actions = el("td");
@@ -177,19 +179,35 @@
     }
   }
 
+  function syncCustomWrap(form) {
+    const select = form.querySelector("[data-backup-auto-interval]");
+    const wrap = form.querySelector("[data-backup-custom-wrap]");
+    const input = form.querySelector("[data-backup-custom-minutes]");
+    const custom = select?.value === "custom";
+    if (wrap) wrap.hidden = !custom;
+    if (input) input.disabled = !custom;
+    return custom;
+  }
+
   async function handlePrefs(event) {
     event.preventDefault();
     const form = event.target;
     const button = form.querySelector("[data-backup-prefs-save]");
     const done = busy(button, "Menyimpan…");
+    const custom = syncCustomWrap(form);
     try {
       const data = await api("/api/backups/preferences", {
         method: "POST",
         body: {
           enabled: Boolean(form.querySelector("[data-backup-auto-toggle]")?.checked),
-          interval_hours: Number(form.querySelector("[data-backup-auto-interval]")?.value),
+          interval_minutes: custom
+            ? "custom"
+            : Number(form.querySelector("[data-backup-auto-interval]")?.value),
+          custom_minutes: form.querySelector("[data-backup-custom-minutes]")?.value || "",
         },
       });
+      const active = form.querySelector("[data-backup-active-interval]");
+      if (active && data.preferences?.interval_label) active.textContent = data.preferences.interval_label;
       const status = form.querySelector("[data-backup-prefs-status]");
       if (status) status.textContent = data.message || "Pengaturan backup otomatis disimpan.";
       toast(data.message || "Pengaturan backup otomatis disimpan.", "success");
@@ -199,6 +217,11 @@
       done();
     }
   }
+
+  document.querySelectorAll("[data-backup-prefs-form]").forEach((form) => {
+    syncCustomWrap(form);
+    form.querySelector("[data-backup-auto-interval]")?.addEventListener("change", () => syncCustomWrap(form));
+  });
 
   document.addEventListener("submit", (event) => {
     const form = event.target;

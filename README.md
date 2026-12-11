@@ -58,7 +58,10 @@ melalui tailnet Tailscale pengguna.
   dengan filter tingkat/sumber/pencarian), **Backup** (arsip zip
   `persistent-data/` di folder `backups/` repository pengguna: buat,
   pulihkan, hapus — hanya saat tidak ada sesi aktif), Live Monitor,
-  Repository, dan Pengaturan.
+  Repository, dan Pengaturan. Auto-backup berkala di backend dapat dipilih
+  preset 5 menit–24 jam atau custom 1–10080 menit (tersimpan per pengguna,
+  status kegagalan terakhir ditampilkan). Seluruh waktu yang ditampilkan
+  memakai WIB (Asia/Jakarta); timestamp di database tetap UTC.
 - Tombol salin IP/username/password dan panduan koneksi RDP.
 - Satu sesi aktif per pengguna, dijaga oleh partial unique index di database.
 - Template proyek RDP dapat disinkronkan ulang tanpa menimpa `connection.json`
@@ -213,6 +216,7 @@ Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
 | POST | `/api/auto-run` | aktif/nonaktifkan auto-run sesi terakhir (hanya sesi 6 jam) |
 | POST | `/api/rdp/preferences` | simpan preferensi durasi/auto-run halaman RDP untuk START berikutnya |
 | GET/POST | `/api/backups`, `/api/backups/create`, `/api/backups/restore`, `/api/backups/delete` | kelola arsip backup persistent-data (zip di `backups/`) |
+| POST | `/api/backups/preferences` | auto-backup backend: preset menit 5–1440 atau custom 1–10080 menit |
 | GET | `/api/activity?level=&source=&q=` | activity log milik pengguna dengan filter |
 | GET/POST | `/api/persistent` | status / aktif-nonaktifkan persistent storage (?refresh=1 hitung ulang ukuran dari repository) |
 | POST | `/api/persistent/reset` | hapus permanen persistent data milik pengguna (body `{confirm: true}`) |

@@ -34,7 +34,7 @@
     state.status = data;
     const serverNow = parseDate(data.server_time);
     if (serverNow) state.serverOffsetMs = serverNow.getTime() - Date.now();
-    const t = serverNow ? serverNow.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : "";
+    const t = serverNow ? serverNow.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }) + " WIB" : "";
     setText("[data-last-updated]", t ? `Diperbarui ${t}` : "");
 
     const session = data.session;

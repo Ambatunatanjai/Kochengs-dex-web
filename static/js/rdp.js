@@ -244,7 +244,7 @@
     if (serverNow) state.serverOffsetMs = serverNow.getTime() - Date.now();
     setText(
       "[data-last-updated]",
-      `Diperbarui ${serverNow ? serverNow.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" }) : ""}`
+      `Diperbarui ${serverNow ? serverNow.toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }) : ""} WIB`
     );
     const current = data.session;
     if (el.pill) {

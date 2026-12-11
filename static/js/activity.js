@@ -47,7 +47,7 @@
     list.appendChild(fragment);
     const updated = document.querySelector("[data-activity-updated]");
     if (updated) {
-      updated.textContent = `Diperbarui ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+      updated.textContent = `Diperbarui ${new Date().toLocaleTimeString("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" })} WIB`;
     }
   }
 

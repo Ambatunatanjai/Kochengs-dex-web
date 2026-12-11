@@ -167,15 +167,14 @@ def _register_context(app: Flask) -> None:
 
     @app.template_filter("human_dt")
     def human_dt(value):
+        # Seluruh aplikasi menampilkan waktu dalam WIB (Asia/Jakarta);
+        # timestamp tersimpan tetap UTC dan hanya dikonversi di sini.
         if not value:
             return "—"
         try:
-            parsed = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
-        except ValueError:
+            return db.format_display(str(value))
+        except Exception:
             return str(value)
-        if parsed.tzinfo is None:
-            parsed = parsed.replace(tzinfo=timezone.utc)
-        return parsed.astimezone(timezone.utc).strftime("%d %b %Y %H:%M UTC")
 
     @app.template_filter("initial")
     def initial(value):

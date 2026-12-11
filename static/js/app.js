@@ -180,16 +180,24 @@
     return Number.isNaN(date.getTime()) ? null : date;
   }
 
+  // Seluruh tampilan waktu memakai WIB (Asia/Jakarta) secara eksplisit,
+  // tidak bergantung timezone perangkat pengguna. Timestamp sumber tetap
+  // UTC absolut sehingga tidak ada offset ganda.
+  const DISPLAY_TIME_ZONE = "Asia/Jakarta";
+
   function formatDateTime(value) {
     const date = parseDate(value);
     if (!date) return "—";
-    return new Intl.DateTimeFormat("id-ID", {
-      day: "2-digit",
-      month: "short",
-      year: "numeric",
-      hour: "2-digit",
-      minute: "2-digit",
-    }).format(date);
+    return (
+      new Intl.DateTimeFormat("id-ID", {
+        day: "2-digit",
+        month: "short",
+        year: "numeric",
+        hour: "2-digit",
+        minute: "2-digit",
+        timeZone: DISPLAY_TIME_ZONE,
+      }).format(date) + " WIB"
+    );
   }
 
   function formatDuration(totalSeconds) {
@@ -382,6 +390,7 @@
     api,
     ApiError,
     csrfToken,
+    DISPLAY_TIME_ZONE,
     toast,
     copyText,
     setLogPaused,

@@ -499,7 +499,8 @@ def backup_preferences_native():
             g.user["id"],
             {
                 "enabled": request.form.get("backup_auto_enabled", ""),
-                "interval_hours": request.form.get("backup_auto_interval_hours", ""),
+                "interval_minutes": request.form.get("backup_auto_interval_minutes", ""),
+                "custom_minutes": request.form.get("backup_auto_custom_minutes", ""),
             },
         )
         flash(

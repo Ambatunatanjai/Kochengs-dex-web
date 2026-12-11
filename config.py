@@ -169,6 +169,11 @@ class Config:
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
     RDP_TEMPLATE_VERSION = 2
 
+    # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
+    # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya
+    # dilakukan saat menampilkan kepada pengguna.
+    DISPLAY_TIMEZONE = os.getenv("DISPLAY_TIMEZONE", "Asia/Jakarta").strip() or "Asia/Jakarta"
+
     # --- Operasi ----------------------------------------------------------
     PROVISION_ASYNC = env_bool("PROVISION_ASYNC", True)
     GITHUB_TIMEOUT = env_int("GITHUB_TIMEOUT", 30)

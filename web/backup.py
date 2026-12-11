@@ -27,7 +27,13 @@ from . import db, rdp
 from .github import GitHubError
 
 BACKUP_NAME_RE = re.compile(r"^backup-\d{8}-\d{6}(?:-\d+)?\.zip$")
-AUTO_INTERVALS_HOURS = (6, 12, 24, 48, 168)
+# Preset interval auto-backup dalam menit; custom di luar preset diterima
+# selama dalam rentang wajar infrastruktur (1 menit s.d. 7 hari). Backup
+# yang lebih lama dari ini tidak masuk akal untuk data RDP yang berubah.
+AUTO_INTERVAL_PRESETS_MINUTES = (5, 10, 15, 30, 60, 120, 360, 720, 1440)
+AUTO_INTERVAL_MIN_MINUTES = 1
+AUTO_INTERVAL_MAX_MINUTES = 10080
+AUTO_INTERVALS_HOURS = (6, 12, 24, 48, 168)  # kompatibilitas pembaca lama
 # Satu operasi backup/restore/hapus per proses dalam satu waktu; scheduler
 # dan klik manual tidak boleh berjalan bersamaan untuk data yang sama.
 _operation_lock = threading.Lock()
@@ -290,12 +296,62 @@ def _restore_backup_locked(user_id: int, name: str) -> dict[str, Any]:
     return {"name": name, "restored_files": len(files)}
 
 
+def _interval_label(minutes: int) -> str:
+    if minutes < 60:
+        return f"{minutes} menit"
+    if minutes % 1440 == 0:
+        return f"{minutes // 1440} hari"
+    if minutes % 60 == 0:
+        return f"{minutes // 60} jam"
+    return f"{minutes} menit"
+
+
+def _stored_interval_minutes(config, user_id: int) -> int:
+    if config is None:
+        return 1440
+    minutes = _col(config, "backup_auto_interval_minutes")
+    if minutes:
+        return int(minutes)
+    hours = int(_col(config, "backup_auto_interval_hours", 24) or 24)
+    return hours * 60
+
+
+def _parse_interval_minutes(raw, data: dict[str, Any]) -> int:
+    """Validasi ketat interval menit: preset, custom, atau angka 1..10080."""
+    if raw == "custom" or "custom_minutes" in data:
+        raw = data.get("custom_minutes", data.get("custom", ""))
+    if isinstance(raw, bool):
+        raise rdp.ConfigError("Interval backup otomatis harus berupa jumlah menit yang valid.")
+    if isinstance(raw, float):
+        if raw != int(raw):
+            raise rdp.ConfigError("Interval backup otomatis harus jumlah menit bulat yang valid.")
+        raw = int(raw)
+    text = str(raw).strip()
+    if not re.fullmatch(r"-?\d+", text):
+        raise rdp.ConfigError("Interval backup otomatis harus berupa angka menit yang valid.")
+    minutes = int(text)
+    if minutes < AUTO_INTERVAL_MIN_MINUTES or minutes > AUTO_INTERVAL_MAX_MINUTES:
+        raise rdp.ConfigError(
+            f"Interval backup otomatis harus antara {AUTO_INTERVAL_MIN_MINUTES} dan "
+            f"{AUTO_INTERVAL_MAX_MINUTES} menit (maksimal 7 hari)."
+        )
+    return minutes
+
+
 def backup_preferences(user_id: int) -> dict[str, Any]:
     config = rdp.get_config(user_id)
+    minutes = _stored_interval_minutes(config, user_id)
     return {
         "auto_enabled": bool(_col(config, "backup_auto_enabled", 0)) if config else False,
-        "interval_hours": int(_col(config, "backup_auto_interval_hours", 24) or 24) if config else 24,
+        "interval_minutes": minutes,
+        "interval_label": _interval_label(minutes),
+        "is_custom": minutes not in AUTO_INTERVAL_PRESETS_MINUTES,
+        "presets": [{"minutes": m, "label": _interval_label(m)} for m in AUTO_INTERVAL_PRESETS_MINUTES],
         "last_auto_at": _col(config, "backup_auto_last_at") if config else None,
+        "last_status": _col(config, "backup_auto_last_status") if config else None,
+        "last_error": _col(config, "backup_auto_last_error") if config else None,
+        # Kompatibilitas pembaca lama.
+        "interval_hours": minutes // 60,
         "intervals": list(AUTO_INTERVALS_HOURS),
     }
 
@@ -307,20 +363,37 @@ def set_backup_preferences(user_id: int, data: dict[str, Any] | None) -> dict[st
     if "enabled" in data or "auto_enabled" in data:
         raw = data.get("enabled", data.get("auto_enabled"))
         enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
-    interval = int(_col(config, "backup_auto_interval_hours", 24) or 24)
-    if "interval_hours" in data and data.get("interval_hours") not in (None, ""):
+    minutes = _stored_interval_minutes(config, user_id)
+    if "interval_minutes" in data and data.get("interval_minutes") not in (None, ""):
+        minutes = _parse_interval_minutes(data["interval_minutes"], data)
+    elif "custom_minutes" in data and str(data.get("custom_minutes", "")).strip() != "":
+        minutes = _parse_interval_minutes("custom", data)
+    elif "interval_hours" in data and data.get("interval_hours") not in (None, ""):
+        # Jalur lama berbasis jam (tetap diterima API lama).
         try:
-            interval = int(data["interval_hours"])
+            hours = int(data["interval_hours"])
         except (TypeError, ValueError) as exc:
             raise rdp.ConfigError("Interval backup otomatis tidak valid.") from exc
-        if interval not in AUTO_INTERVALS_HOURS:
-            raise rdp.ConfigError("Interval backup otomatis harus salah satu: 6, 12, 24, 48, atau 168 jam.")
+        minutes = _parse_interval_minutes(hours * 60, {})
     db.execute(
-        "UPDATE rdp_configs SET backup_auto_enabled = ?, backup_auto_interval_hours = ? WHERE user_id = ?",
-        (1 if enabled else 0, interval, user_id),
+        "UPDATE rdp_configs SET backup_auto_enabled = ?, backup_auto_interval_minutes = ?, "
+        "backup_auto_interval_hours = ? WHERE user_id = ?",
+        (1 if enabled else 0, minutes, max(1, minutes // 60) if minutes >= 60 else 1, user_id),
     )
-    rdp.security_audit(user_id, "backup_auto_toggled", f"enabled={enabled} interval_hours={interval}")
+    # Perubahan langsung diterapkan scheduler: bersihkan throttle proses ini.
+    _auto_next_check.pop(user_id, None)
+    rdp.security_audit(user_id, "backup_auto_toggled", f"enabled={enabled} interval_minutes={minutes}")
     return backup_preferences(user_id)
+
+
+def _record_auto_result(user_id: int, ok: bool, error: str | None = None) -> None:
+    try:
+        db.execute(
+            "UPDATE rdp_configs SET backup_auto_last_status = ?, backup_auto_last_error = ? WHERE user_id = ?",
+            ("success" if ok else "failed", (error or "")[:500] or None, user_id),
+        )
+    except Exception:  # pragma: no cover - pencatatan tidak boleh menggagalkan backup
+        pass
 
 
 def maybe_auto_backups(limit: int = 2) -> list[str]:
@@ -333,8 +406,8 @@ def maybe_auto_backups(limit: int = 2) -> list[str]:
     """
     created: list[str] = []
     rows = db.query_all(
-        "SELECT user_id, backup_auto_interval_hours, backup_auto_last_at FROM rdp_configs "
-        "WHERE backup_auto_enabled = 1 ORDER BY user_id LIMIT ?",
+        "SELECT user_id, backup_auto_interval_minutes, backup_auto_interval_hours, backup_auto_last_at "
+        "FROM rdp_configs WHERE backup_auto_enabled = 1 ORDER BY user_id LIMIT ?",
         (max(1, int(limit)) * 3,),
     )
     now_mono = time.monotonic()
@@ -342,13 +415,17 @@ def maybe_auto_backups(limit: int = 2) -> list[str]:
         if len(created) >= limit:
             break
         user_id = int(row["user_id"])
+        interval_minutes = _stored_interval_minutes(row, user_id)
+        # Throttle pemeriksaan mengikuti interval (maks 1 jam): interval
+        # 5 menit diperiksa tiap ~5 menit, bukan tertunda satu jam.
         if _auto_next_check.get(user_id, 0.0) > now_mono:
             continue
-        _auto_next_check[user_id] = now_mono + 3600
+        _auto_next_check[user_id] = now_mono + min(3600, max(60, interval_minutes * 60))
         if rdp._active_session_for(user_id):
-            continue
-        interval = int(_col(row, "backup_auto_interval_hours", 24) or 24)
-        cutoff = db.iso(db.utcnow() - timedelta(hours=max(1, interval)))
+            continue  # tidak mengganggu aktivitas RDP; dicoba pemeriksaan berikut
+        if _operation_lock.locked():
+            continue  # operasi backup lain sedang berjalan; jangan ditumpuk
+        cutoff = db.iso(db.utcnow() - timedelta(minutes=max(1, interval_minutes)))
         cursor = db.execute(
             "UPDATE rdp_configs SET backup_auto_last_at = ? WHERE user_id = ? "
             "AND (backup_auto_last_at IS NULL OR backup_auto_last_at <= ?)",
@@ -358,12 +435,14 @@ def maybe_auto_backups(limit: int = 2) -> list[str]:
             continue
         try:
             result = create_backup(user_id, automatic=True)
+            _record_auto_result(user_id, True)
             created.append(result["name"])
-        except rdp.ConfigError:
-            # Mis. belum ada persistent data: bukan error keras; klaim sudah
-            # tercatat agar tidak dicoba berulang kali dalam interval ini.
+        except rdp.ConfigError as exc:
+            if "sedang berjalan" not in str(exc):
+                _record_auto_result(user_id, False, str(exc))
             continue
-        except Exception:
+        except Exception as exc:
             current_app.logger.warning("Backup otomatis gagal user=%s", user_id)
+            _record_auto_result(user_id, False, f"{type(exc).__name__}: {exc}")
             continue
     return created

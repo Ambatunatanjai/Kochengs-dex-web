@@ -545,4 +545,5 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
             "0003_rdp_duration_autorun_persistent",
             "0004_rdp_preferences_metrics_storage",
             "0005_backup_auto",
+            "0006_backup_interval_minutes",
         ]

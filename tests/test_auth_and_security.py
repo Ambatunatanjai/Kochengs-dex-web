@@ -52,7 +52,8 @@ def test_root_shows_landing_for_anonymous(client):
     body = response.get_data(as_text=True)
     assert "Kochengsdex" in body
     assert "Sahabat AI Nusantara" in body
-    assert "Login with GitHub" in body
+    # Teks link footer lama ("Login with GitHub") sengaja dihapus: footer
+    # kini hanya dua baris wajib (diuji di test_wib_footer_spacing.py).
     assert "Pelajari Fitur" not in body
     assert "Continue with Google" in body
     assert "Continue with GitHub" in body

@@ -75,13 +75,26 @@
       </label>
       <label class="field">
         <span class="field-label">Interval backup</span>
-        <select name="backup_auto_interval_hours" data-backup-auto-interval>
-          {% for hours in backup_prefs.intervals %}
-          <option value="{{ hours }}" {% if backup_prefs.interval_hours == hours %}selected{% endif %}>Setiap {{ hours }} jam</option>
+        <select name="backup_auto_interval_minutes" data-backup-auto-interval>
+          {% for preset in backup_prefs.presets %}
+          <option value="{{ preset.minutes }}" {% if backup_prefs.interval_minutes == preset.minutes %}selected{% endif %}>Setiap {{ preset.label }}</option>
           {% endfor %}
+          <option value="custom" {% if backup_prefs.is_custom %}selected{% endif %}>Custom menit…</option>
         </select>
+        <span class="field-help">Interval aktif saat ini: <strong data-backup-active-interval>{{ backup_prefs.interval_label }}</strong> · tersimpan di server dan langsung dipakai scheduler.</span>
+      </label>
+      <label class="field" data-backup-custom-wrap {% if not backup_prefs.is_custom %}hidden{% endif %}>
+        <span class="field-label">Jumlah menit custom</span>
+        <input type="number" name="backup_auto_custom_minutes" data-backup-custom-minutes min="1" max="10080" step="1"
+               value="{{ backup_prefs.interval_minutes if backup_prefs.is_custom else '' }}" placeholder="mis. 45" {% if not backup_prefs.is_custom %}disabled{% endif %}>
+        <span class="field-help">1–10080 menit (maksimal 7 hari).</span>
       </label>
     </div>
+    {% if backup_prefs.last_status == 'failed' %}
+    <div class="alert alert-warning" data-backup-auto-error>Backup otomatis terakhir gagal{% if backup_prefs.last_auto_at %} pada {{ backup_prefs.last_auto_at|human_dt }}{% endif %}{% if backup_prefs.last_error %}: {{ backup_prefs.last_error }}{% endif %}. Sistem mencoba lagi pada interval berikutnya.</div>
+    {% elif backup_prefs.last_status == 'success' and backup_prefs.last_auto_at %}
+    <p class="inline-hint">Backup otomatis terakhir berhasil pada {{ backup_prefs.last_auto_at|human_dt }}.</p>
+    {% endif %}
     <div class="form-row">
       <button class="btn btn-primary" type="submit" data-backup-prefs-save>Simpan pengaturan backup otomatis</button>
       <span class="inline-hint" data-backup-prefs-status aria-live="polite"></span>

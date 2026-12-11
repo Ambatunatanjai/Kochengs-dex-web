@@ -41,6 +41,80 @@ def days_from_now(days: int) -> str:
     return iso(utcnow() + timedelta(days=days))
 
 
+# ---------------------------------------------------------------------------
+# Zona waktu tampilan (WIB / Asia-jakarta)
+# ---------------------------------------------------------------------------
+# Penyimpanan dan perhitungan internal SELALU UTC absolut. Konversi ke zona
+# tampilan hanya terjadi di lapisan presentasi (format_display / filter
+# human_dt / Intl frontend), sehingga tidak ada offset ganda dan scheduler
+# backend tidak bergantung timezone mesin server.
+_MONTHS_ID = [
+    "Januari",
+    "Februari",
+    "Maret",
+    "April",
+    "Mei",
+    "Juni",
+    "Juli",
+    "Agustus",
+    "September",
+    "Oktober",
+    "November",
+    "Desember",
+]
+_display_tz_cache: dict[str, Any] = {}
+
+
+def display_tz():
+    """Timezone tampilan (default Asia/Jakarta dari config aplikasi).
+
+    Memakai zoneinfo bila tersedia (paket tzdata); fallback offset tetap
+    UTC+7 bernama WIB — Asia/Jakarta tidak mengenal DST sehingga hasilnya
+    identik untuk seluruh tanggal modern.
+    """
+    try:
+        from flask import current_app
+
+        name = str(current_app.config.get("DISPLAY_TIMEZONE", "Asia/Jakarta") or "Asia/Jakarta")
+    except Exception:
+        name = "Asia/Jakarta"
+    if name in _display_tz_cache:
+        return _display_tz_cache[name]
+    tz = None
+    try:
+        from zoneinfo import ZoneInfo
+
+        tz = ZoneInfo(name)
+    except Exception:
+        tz = timezone(timedelta(hours=7), "WIB") if name == "Asia/Jakarta" else timezone.utc
+    _display_tz_cache[name] = tz
+    return tz
+
+
+def to_display(value: str | datetime | None) -> datetime | None:
+    """Ubah timestamp tersimpan (UTC ISO) ke datetime berzona tampilan."""
+    parsed = parse_iso(value) if isinstance(value, str) else value
+    if parsed is None:
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(display_tz())
+
+
+def format_display(value: str | datetime | None) -> str:
+    """Format tampilan standar sistem, mis. '11 Desember 2026, 16.30 WIB'."""
+    if not value:
+        return "—"
+    converted = to_display(value)
+    if converted is None:
+        return str(value)
+    label = converted.tzname() or "WIB"
+    return (
+        f"{converted.day} {_MONTHS_ID[converted.month - 1]} {converted.year}, "
+        f"{converted.hour:02d}.{converted.minute:02d} {label}"
+    )
+
+
 def connect(path: str | Path) -> sqlite3.Connection:
     """Membuka koneksi SQLite baru (dipakai juga oleh worker thread)."""
 

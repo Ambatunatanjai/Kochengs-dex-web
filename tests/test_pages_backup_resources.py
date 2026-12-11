@@ -298,7 +298,7 @@ def test_backup_auto_preferences_and_scheduler_creation(app, client, fake_github
 
     bad = client.post(
         "/api/backups/preferences",
-        json={"enabled": True, "interval_hours": 7},
+        json={"enabled": True, "interval_minutes": "custom", "custom_minutes": "bukan-angka"},
         headers={"X-CSRF-Token": csrf},
     )
     assert bad.status_code == 400
