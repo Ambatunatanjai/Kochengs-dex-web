@@ -1,0 +1,54 @@
+{% extends "base.html" %}
+{% block title %}Bot Manager — Konfigurasi{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head" data-bot-root>
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
+    <h1>Konfigurasi Bot</h1>
+    <p class="page-sub">Runtime, entry point, dan perilaku start project bot Anda. Dependency dideteksi dan dipasang otomatis oleh Kocheng Runner saat Start bila berubah.</p>
+  </div>
+</div>
+
+{% include "_bot_nav.html" %}
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">Runtime Configuration</span><h2>Pengaturan runtime</h2></div>
+    <span class="badge" data-tone="{{ 'ok' if status.agent.online else 'idle' }}" data-agent-badge>{{ status.agent.state_label }}</span>
+  </div>
+  <form method="post" action="{{ url_for('bot.bot_config_page') }}" data-bot-config-form>
+    <div class="form-grid">
+      <label class="field">
+        <span class="field-label">Runtime</span>
+        <select name="runtime" data-bot-runtime-input>
+          <option value="auto" {% if status.runtime == 'auto' %}selected{% endif %}>Otomatis (deteksi project)</option>
+          <option value="node" {% if status.runtime == 'node' %}selected{% endif %}>Node.js</option>
+          <option value="python" {% if status.runtime == 'python' %}selected{% endif %}>Python</option>
+        </select>
+        <span class="field-help">Node: package.json + lockfile (npm/pnpm/yarn) dan script start bila ada. Python: requirements.txt/pyproject.toml dengan venv khusus project.</span>
+      </label>
+      <label class="field">
+        <span class="field-label">Entry point (opsional)</span>
+        <input type="text" name="entry_point" data-bot-entry-input value="{{ status.entry_point or '' }}" placeholder="mis. main.py atau bot/index.js" spellcheck="false">
+        <span class="field-help">Kosongkan untuk deteksi otomatis (script start package.json, lalu index.js/main.py standar).</span>
+      </label>
+      <label class="checkbox-field">
+        <input type="checkbox" name="auto_start" value="1" data-bot-autostart-input {% if status.auto_start %}checked{% endif %}>
+        <span><strong>Auto Start</strong><span>Jalankan bot otomatis setelah Kocheng Runner terhubung pada sesi RDP baru.</span></span>
+      </label>
+    </div>
+    <div class="form-row">
+      <button class="btn btn-primary" type="submit" data-bot-config-save>Simpan konfigurasi</button>
+      <span class="inline-hint" data-bot-config-status aria-live="polite"></span>
+    </div>
+  </form>
+  {% if not status.persistent_enabled %}
+  <p class="alert alert-warning">Penyimpanan data RDP sedang nonaktif: file project dari File Manager tetap tersimpan di server dan dikirim ke Runner saat Start, tetapi snapshot file sesi tidak berjalan. <a href="{{ url_for('dashboard.rdp_page') }}#persistent-data">Atur di halaman RDP</a>.</p>
+  {% endif %}
+  <p class="inline-hint">Status bot saat ini: <strong data-bot-state>{{ status.bot.status|upper }}</strong> · Kocheng Runner: <strong data-agent-state>{{ status.agent.state_label }}</strong></p>
+</section>
+
+<script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>
+{% endblock %}

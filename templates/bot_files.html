@@ -1,0 +1,42 @@
+{% extends "base.html" %}
+{% block title %}Bot Manager — File{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head" data-bot-root>
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
+    <h1>File Manager</h1>
+    <p class="page-sub">Kelola file project bot di persistent storage Kochengsdex. File yang diunggah di sini adalah yang dijalankan Kocheng Runner saat Start.</p>
+  </div>
+</div>
+
+{% include "_bot_nav.html" %}
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">File Manager</span><h2>File project bot</h2></div>
+    <span class="badge" data-tone="idle" data-fm-path-label>/</span>
+  </div>
+  <nav class="fm-crumbs" data-fm-crumbs aria-label="Navigasi folder"></nav>
+  <div class="bot-controls">
+    <label class="btn btn-primary" for="fm-upload-input">Unggah file / ZIP</label>
+    <input type="file" id="fm-upload-input" data-fm-upload-input multiple hidden>
+    <button class="btn btn-ghost" type="button" data-fm-mkdir>Folder Baru</button>
+    <button class="btn btn-ghost" type="button" data-fm-refresh>Refresh</button>
+  </div>
+  <div class="upload-progress" data-fm-progress-wrap hidden>
+    <div class="resource-bar" aria-hidden="true"><span data-fm-progress-bar style="width:0%"></span></div>
+    <p class="inline-hint" data-fm-progress-label></p>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table" data-fm-table>
+      <thead><tr><th>Nama</th><th>Ukuran</th><th>Aksi</th></tr></thead>
+      <tbody data-fm-body><tr><td colspan="3">Memuat file project…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="inline-hint">ZIP yang diunggah dapat diekstrak dengan tombol Extract pada barisnya (struktur folder dipertahankan, path traversal &amp; symlink ditolak, script tidak dijalankan saat ekstraksi). File sensitif seperti <span class="mono">.env</span> tersimpan privat di server ini dan tidak pernah dikirim ke GitHub.</p>
+</section>
+
+<script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>
+{% endblock %}

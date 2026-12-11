@@ -9,7 +9,7 @@
     path: "",
     sinceId: 0,
     paused: false,
-    buffered: [],
+    tracked: new Map(),
     statusTimer: null,
     logTimer: null,
   };
@@ -65,6 +65,36 @@
     show(document.querySelector("[data-bot-rdp-warning]"), !data.session?.active);
     const sb = document.querySelector("[data-bot-session-badge]");
     if (sb) sb.textContent = data.session?.active ? `RDP aktif · ${data.session.connection_mode || ""}` : "RDP nonaktif";
+
+    // Notifikasi hasil perintah hanya setelah backend/agent melaporkan selesai.
+    const successText = { start: "Bot berhasil dijalankan.", restart: "Bot berhasil di-restart.", stop: "Bot berhasil dihentikan.", deploy: "Project berhasil disiapkan di RDP." };
+    for (const cmd of data.commands || []) {
+      if (!state.tracked.has(cmd.id)) continue;
+      if (cmd.status === "completed") {
+        toast(successText[cmd.type] || `Perintah ${cmd.type} selesai.`, "success");
+        setText("[data-bot-command-status]", successText[cmd.type] || `Perintah ${cmd.type} selesai.`);
+        state.tracked.delete(cmd.id);
+      } else if (cmd.status === "failed") {
+        const msg = `${cmd.type === "start" ? "Start" : cmd.type === "restart" ? "Restart" : cmd.type === "stop" ? "Stop" : "Deploy"} gagal: ${cmd.error || "proses gagal di Runner (lihat Console)"}`;
+        toast(msg, "error");
+        setText("[data-bot-command-status]", msg);
+        state.tracked.delete(cmd.id);
+      }
+    }
+
+    // Kondisi tombol mengikuti status nyata; selama penyiapan semua dinonaktifkan.
+    const preparing = (data.commands || []).some((c) => ["pending", "delivered"].includes(c.status));
+    if (preparing) setText("[data-bot-state]", "PREPARING");
+    document.querySelectorAll("[data-bot-command]").forEach((btn) => {
+      const t = btn.dataset.botCommand;
+      let disabled = preparing;
+      if (!preparing) {
+        if (t === "start") disabled = ["running", "starting", "restarting", "stopping"].includes(bot.status);
+        else if (t === "stop") disabled = !["running", "starting"].includes(bot.status);
+        else if (t === "restart") disabled = !["running", "crashed", "error"].includes(bot.status);
+      }
+      btn.disabled = disabled;
+    });
   }
 
   async function loadStatus() {
@@ -92,11 +122,8 @@
       const data = await api(`/api/bot/logs?since_id=${state.sinceId}&limit=300`);
       state.sinceId = data.latest_id || state.sinceId;
       const lines = data.lines || [];
-      if (state.paused) {
-        state.buffered.push(...lines);
-        setText("[data-console-meta]", `${state.buffered.length} baris baru tertahan (pause).`);
-        return;
-      }
+      // Pause hanya menghentikan auto-scroll (appendLine memeriksa checkbox),
+      // proses bot dan penerimaan log tetap berjalan.
       lines.forEach(appendLine);
       if (lines.length) setText("[data-console-meta]", `${lines.length} baris baru · waktu WIB.`);
     } catch (e) { /* polling berikutnya mencoba lagi */ }
@@ -263,6 +290,7 @@
     if (button) { button.disabled = true; button.textContent = "Mengirim…"; }
     try {
       const data = await api("/api/bot/command", { method: "POST", body: { type } });
+      if (data.command_id) state.tracked.set(data.command_id, type);
       setText("[data-bot-command-status]", data.message || `Perintah ${type} dikirim.`);
       toast(data.message || "Perintah dikirim.", "success");
       loadStatus();
@@ -314,12 +342,8 @@
 
   el.pauseBtn?.addEventListener("click", () => {
     state.paused = !state.paused;
-    el.pauseBtn.textContent = state.paused ? "Lanjutkan" : "Pause";
-    if (!state.paused && state.buffered.length) {
-      const buffered = state.buffered; state.buffered = [];
-      buffered.forEach(appendLine);
-      setText("[data-console-meta]", "Menampilkan log tertahan.");
-    }
+    if (el.autoscroll) el.autoscroll.checked = !state.paused;
+    el.pauseBtn.textContent = state.paused ? "Lanjutkan Scroll" : "Pause Scroll";
   });
   document.querySelector("[data-console-clear]")?.addEventListener("click", () => { if (el.console) el.console.innerHTML = ""; });
   document.querySelector("[data-console-copy]")?.addEventListener("click", async () => {

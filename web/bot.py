@@ -358,7 +358,27 @@ def _status_payload(user) -> dict[str, Any]:
 @bp.get("/bot")
 @security.login_required
 def bot_page():
-    return render_template("bot.html", status=_status_payload(g.user), active_page="bot")
+    from flask import redirect, url_for
+
+    return redirect(url_for("bot.bot_console_page"))
+
+
+@bp.get("/bot/console")
+@security.login_required
+def bot_console_page():
+    return render_template("bot.html", status=_status_payload(g.user), active_page="bot-console")
+
+
+@bp.get("/bot/files")
+@security.login_required
+def bot_files_page():
+    return render_template("bot_files.html", status=_status_payload(g.user), active_page="bot-files")
+
+
+@bp.get("/bot/config")
+@security.login_required
+def bot_config_page():
+    return render_template("bot_config.html", status=_status_payload(g.user), active_page="bot-config")
 
 
 @bp.get("/api/bot/status")

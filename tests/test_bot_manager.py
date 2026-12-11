@@ -45,11 +45,23 @@ def test_bot_page_and_nav(app, client, fake_github):
     _user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
     page = client.get("/bot")
-    assert page.status_code == 200
-    body = page.get_data(as_text=True)
-    assert "Bot Manager" in body
-    assert "data-bot-console" in body
-    assert "data-fm-upload-input" in body
+    assert page.status_code == 302  # /bot mengarah ke Console
+
+    console = client.get("/bot/console").get_data(as_text=True)
+    assert "data-bot-console" in console
+    assert 'data-bot-command="start"' in console
+    assert 'data-bot-command="deploy"' not in console  # Deploy dihapus dari UI
+    assert "data-fm-upload-input" not in console
+    assert "data-bot-runtime-input" not in console
+
+    files_page = client.get("/bot/files").get_data(as_text=True)
+    assert "data-fm-upload-input" in files_page
+    assert "data-bot-console" not in files_page
+
+    config_page = client.get("/bot/config").get_data(as_text=True)
+    assert "data-bot-runtime-input" in config_page
+    assert "data-bot-console" not in config_page
+
     dashboard = client.get("/dashboard").get_data(as_text=True)
     assert "/bot" in dashboard
 
@@ -303,3 +315,15 @@ def test_agent_detect_entry(tmp_path):
 
     runtime, entry = module.detect_entry(py_dir, "python", "custom.py")
     assert runtime == "python" and entry is None
+
+    # Node: package manager dari lockfile + scripts.start + hash manifest.
+    node_dir.joinpath("package.json").write_text(
+        json.dumps({"main": "server.js", "scripts": {"start": "node server.js"}}), encoding="utf-8"
+    )
+    assert module.package_start_script(node_dir) == "node server.js"
+    assert module.detect_package_manager(node_dir) == ("npm", None)
+    (node_dir / "pnpm-lock.yaml").write_text("lockfileVersion: 9\n", encoding="utf-8")
+    assert module.detect_package_manager(node_dir) == ("pnpm", "pnpm-lock.yaml")
+    hash_before = module.deps_manifest_hash(node_dir, "node")
+    (node_dir / "pnpm-lock.yaml").write_text("lockfileVersion: 10\n", encoding="utf-8")
+    assert module.deps_manifest_hash(node_dir, "node") != hash_before

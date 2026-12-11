@@ -1,0 +1,5 @@
+<nav class="bot-subnav" aria-label="Navigasi Bot Manager">
+  <a href="{{ url_for('bot.bot_console_page') }}" class="bot-subnav-link {{ 'is-active' if active_page == 'bot-console' }}">Console</a>
+  <a href="{{ url_for('bot.bot_files_page') }}" class="bot-subnav-link {{ 'is-active' if active_page == 'bot-files' }}">File Manager</a>
+  <a href="{{ url_for('bot.bot_config_page') }}" class="bot-subnav-link {{ 'is-active' if active_page == 'bot-config' }}">Konfigurasi</a>
+</nav>
