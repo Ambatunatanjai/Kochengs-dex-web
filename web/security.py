@@ -29,6 +29,14 @@ PUBLIC_ENDPOINTS = {
     "google_auth.google_start",
     "google_auth.google_callback",
     "health.health",
+    # Kocheng Runner: endpoint mesin terautentikasi token per sesi
+    # (bukan cookie), jadi CSRF cookie tidak relevan; handler wajib
+    # memverifikasi token agent sebelum melakukan apa pun.
+    "bot.agent_register",
+    "bot.agent_poll",
+    "bot.agent_config",
+    "bot.agent_events",
+    "bot.agent_result",
 }
 
 # Endpoint yang tetap boleh diakses pengguna Google yang belum

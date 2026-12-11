@@ -1,0 +1,144 @@
+{% extends "base.html" %}
+{% block title %}Bot Manager{% endblock %}
+{% block body_class %}app-page{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="15"></noscript>{% endblock %}
+
+{% block content %}
+<div class="page-head" data-bot-root>
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
+    <h1>Bot Manager</h1>
+    <p class="page-sub">Kelola satu project bot Node.js/Python dari website. File tersimpan permanen di repository Anda, bot berjalan sepenuhnya di RDP melalui Kocheng Runner.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-bot-pill data-tone="idle"><span class="status-dot"></span><span data-bot-status-label>{{ status.bot.status|upper }}</span></span>
+    <span class="last-updated" data-bot-updated>Memuat status…</span>
+  </div>
+</div>
+
+<div class="alert alert-warning" data-bot-rdp-warning {% if status.session.active %}hidden{% endif %}>
+  RDP belum aktif. Jalankan RDP terlebih dahulu dari halaman <a href="{{ url_for('dashboard.control_page') }}">Kontrol RDP</a> — Bot Manager dan Kocheng Runner aktif selama sesi RDP berjalan, tanpa perlu membuka Windows App.
+</div>
+
+<section class="resource-grid" aria-label="Ringkasan bot">
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Status Bot</span><h2 data-bot-state>{{ status.bot.status|upper }}</h2></div><span class="badge" data-tone="idle" data-bot-state-badge>{{ status.bot.status }}</span></div>
+    <p class="inline-hint" data-bot-uptime>{{ 'Berjalan ' ~ status.bot.uptime_seconds ~ ' detik' if status.bot.uptime_seconds is not none else 'Bot tidak sedang berjalan.' }}</p>
+    <p class="inline-hint" data-bot-error>{% if status.bot.error %}{{ status.bot.error }}{% endif %}</p>
+  </article>
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Kocheng Runner</span><h2 data-agent-state>{{ 'Online' if status.agent.online else 'Offline' }}</h2></div><span class="badge" data-tone="{{ 'ok' if status.agent.online else 'idle' }}" data-agent-badge>{{ status.agent.hostname or '—' }}</span></div>
+    <p class="inline-hint" data-agent-detail>{% if status.agent.online %}Agent terhubung dari sesi RDP aktif.{% else %}Heartbeat terakhir: {{ status.agent.last_seen_at|human_dt if status.agent.last_seen_at else 'belum pernah' }}.{% endif %}</p>
+  </article>
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Project</span><h2 data-bot-project>{{ status.project.file_count }} file</h2></div><span class="badge" data-tone="idle">{{ (status.project.total_bytes / 1048576)|round(2) }} MB</span></div>
+    <p class="inline-hint">Runtime: <strong data-bot-runtime>{{ status.runtime }}</strong> · Entry: <strong data-bot-entry>{{ status.entry_point or 'otomatis' }}</strong></p>
+    <p class="inline-hint">Bot CPU: <span data-bot-cpu>{{ ('%.1f'|format(status.bot.cpu_percent)) ~ ' %' if status.bot.cpu_percent is not none else '—' }}</span> · RAM: <span data-bot-mem>{{ ('%.1f'|format(status.bot.mem_mb)) ~ ' MB' if status.bot.mem_mb is not none else '—' }}</span></p>
+  </article>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">Kontrol Bot</span><h2>Jalankan project</h2></div>
+    <span class="badge" data-tone="idle" data-bot-session-badge>{{ 'RDP aktif · ' ~ (status.session.connection_mode_label or status.session.connection_mode or '') if status.session.active else 'RDP nonaktif' }}</span>
+  </div>
+  <p class="control-note">Deploy menarik project terbaru dari repository lalu memasang dependency di RDP. Start hanya menampilkan <strong>Running</strong> setelah proses bot benar-benar terverifikasi berjalan oleh Kocheng Runner.</p>
+  <div class="bot-controls">
+    <button class="btn btn-ghost" type="button" data-bot-command="deploy">Deploy</button>
+    <button class="btn btn-primary btn-lg" type="button" data-bot-command="start">Start Bot</button>
+    <button class="btn btn-ghost" type="button" data-bot-command="stop">Stop Bot</button>
+    <button class="btn btn-ghost" type="button" data-bot-command="restart">Restart Bot</button>
+  </div>
+  <p class="inline-hint" data-bot-command-status aria-live="polite"></p>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">Runtime Configuration</span><h2>Konfigurasi runtime</h2></div>
+  </div>
+  <form method="post" action="{{ url_for('bot.bot_page') }}" data-bot-config-form>
+    <div class="form-grid">
+      <label class="field">
+        <span class="field-label">Runtime</span>
+        <select name="runtime" data-bot-runtime-input>
+          <option value="auto" {% if status.runtime == 'auto' %}selected{% endif %}>Otomatis (deteksi project)</option>
+          <option value="node" {% if status.runtime == 'node' %}selected{% endif %}>Node.js</option>
+          <option value="python" {% if status.runtime == 'python' %}selected{% endif %}>Python</option>
+        </select>
+        <span class="field-help">Node: entry dari package.json/index.js. Python: main.py dan venv khusus project.</span>
+      </label>
+      <label class="field">
+        <span class="field-label">Entry point (opsional)</span>
+        <input type="text" name="entry_point" data-bot-entry-input value="{{ status.entry_point or '' }}" placeholder="mis. main.py atau bot/index.js" spellcheck="false">
+        <span class="field-help">Kosongkan untuk deteksi otomatis di folder project.</span>
+      </label>
+      <label class="checkbox-field">
+        <input type="checkbox" name="auto_start" value="1" data-bot-autostart-input {% if status.auto_start %}checked{% endif %}>
+        <span><strong>Auto Start</strong><span>Jalankan bot otomatis setelah Kocheng Runner terhubung pada sesi RDP baru.</span></span>
+      </label>
+    </div>
+    <div class="form-row">
+      <button class="btn btn-primary" type="submit" data-bot-config-save>Simpan konfigurasi</button>
+      <span class="inline-hint" data-bot-config-status aria-live="polite"></span>
+    </div>
+  </form>
+  {% if not status.persistent_enabled %}
+  <p class="alert alert-warning">Penyimpanan data RDP sedang nonaktif: file project dari website tetap tersimpan di repository, tetapi project tidak ter-restore otomatis ke disk RDP sesi berikutnya. Aktifkan <a href="{{ url_for('dashboard.rdp_page') }}#persistent-data">penyimpanan data di halaman RDP</a> untuk pengalaman yang mulus.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">File Manager</span><h2>File project bot</h2></div>
+    <span class="badge" data-tone="idle" data-fm-path-label>/</span>
+  </div>
+  <nav class="fm-crumbs" data-fm-crumbs aria-label="Navigasi folder"></nav>
+  <div class="bot-controls">
+    <label class="btn btn-primary" for="fm-upload-input">Unggah file / ZIP</label>
+    <input type="file" id="fm-upload-input" data-fm-upload-input multiple hidden>
+    <button class="btn btn-ghost" type="button" data-fm-mkdir>Folder Baru</button>
+    <button class="btn btn-ghost" type="button" data-fm-refresh>Refresh</button>
+  </div>
+  <div class="upload-progress" data-fm-progress-wrap hidden>
+    <div class="resource-bar" aria-hidden="true"><span data-fm-progress-bar style="width:0%"></span></div>
+    <p class="inline-hint" data-fm-progress-label></p>
+  </div>
+  <div class="table-wrap">
+    <table class="data-table" data-fm-table>
+      <thead><tr><th>Nama</th><th>Ukuran</th><th>Aksi</th></tr></thead>
+      <tbody data-fm-body><tr><td colspan="3">Memuat file project…</td></tr></tbody>
+    </table>
+  </div>
+  <p class="inline-hint">ZIP yang diunggah dapat diekstrak dengan tombol Extract pada barisnya (struktur folder dipertahankan, path traversal ditolak, script tidak dijalankan saat ekstraksi). Deploy menarik file terbaru dari repository ke RDP.</p>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">Console</span><h2>Konsol bot realtime</h2></div>
+    <div class="bot-controls">
+      <label class="checkbox-field inline"><input type="checkbox" data-console-autoscroll checked><span>Auto-scroll</span></label>
+      <button class="btn btn-ghost" type="button" data-console-pause>Pause</button>
+      <button class="btn btn-ghost" type="button" data-console-clear>Clear</button>
+      <button class="btn btn-ghost" type="button" data-console-copy>Copy Log</button>
+    </div>
+  </div>
+  <div class="bot-console" data-bot-console aria-label="Log konsol bot" tabindex="0"></div>
+  <p class="inline-hint" data-console-meta>Menunggu log dari Kocheng Runner…</p>
+</section>
+
+<section class="card">
+  <div class="card-head">
+    <div><span class="card-kicker">Activity History</span><h2>Perintah terakhir</h2></div>
+  </div>
+  <div data-bot-commands>
+    {% if status.commands %}
+    <div class="table-wrap"><table class="data-table"><thead><tr><th>Perintah</th><th>Status</th><th>Waktu</th><th>Keterangan</th></tr></thead>
+    <tbody>{% for c in status.commands %}<tr><td class="mono">{{ c.type }}</td><td>{{ c.status }}</td><td>{{ c.created_at|human_dt }}</td><td>{{ c.error or '—' }}</td></tr>{% endfor %}</tbody></table></div>
+    {% else %}
+    <p class="inline-hint">Belum ada perintah bot yang dikirim pada sesi ini.</p>
+    {% endif %}
+  </div>
+</section>
+
+<script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>
+{% endblock %}

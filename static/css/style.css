@@ -1588,3 +1588,27 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
   .connection-grid .span-2 { grid-column: auto; }
   .connection-hero strong { font-size: 1.08rem; }
 }
+
+/* --- Bot Manager --- */
+.bot-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
+.bot-controls .btn { min-height: 42px; }
+.bot-console {
+  height: 340px; overflow-y: auto; padding: 14px 16px;
+  border-radius: var(--radius-sm); border: 1px solid var(--border);
+  background: #05080f; font-family: var(--mono); font-size: 0.8rem; line-height: 1.55;
+}
+.bot-console-line { display: flex; gap: 10px; overflow-wrap: anywhere; }
+.bot-console-time { color: var(--muted-2); flex: 0 0 auto; }
+.bot-console-line.is-stderr { color: #fda4af; }
+.bot-console-line.is-system { color: var(--accent-2); }
+.bot-console-line.is-stdout { color: #cbd5e1; }
+.fm-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; margin-bottom: 14px; }
+.fm-crumb { padding: 4px 8px; }
+.fm-crumb-sep { color: var(--muted-2); }
+.fm-dir-link { font-weight: 600; }
+.upload-progress { margin: 12px 0 16px; }
+.upload-progress .resource-bar { margin-bottom: 6px; }
+@media (max-width: 560px) {
+  .bot-controls .btn { flex: 1 1 140px; }
+  .bot-console { height: 280px; font-size: 0.74rem; padding: 12px; }
+}

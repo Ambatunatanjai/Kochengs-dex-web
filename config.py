@@ -66,7 +66,11 @@ class Config:
     SESSION_COOKIE_SAMESITE = "Lax"
     SESSION_COOKIE_SECURE = env_bool("SESSION_COOKIE_SECURE", False)
     PERMANENT_SESSION_LIFETIME = timedelta(hours=env_int("SESSION_HOURS", 12))
-    MAX_CONTENT_LENGTH = 512 * 1024
+    # Batas upload HTTP global dinaikkan untuk Bot Manager (upload ZIP/
+    # file project < BOT_UPLOAD_MAX_BYTES lewat endpoint terautentikasi
+    # khusus; werkzeug men-spool multipart besar ke temp file).
+    BOT_UPLOAD_MAX_BYTES = env_int("BOT_UPLOAD_MAX_BYTES", 50 * 1024 * 1024)
+    MAX_CONTENT_LENGTH = BOT_UPLOAD_MAX_BYTES + 1024 * 1024
     TRUST_PROXY = env_bool("TRUST_PROXY", False)
     PREFERRED_URL_SCHEME = "https" if env_bool("FORCE_HTTPS", False) else "http"
 
@@ -134,6 +138,15 @@ class Config:
     # berkala selama sesi berjalan).
     PERSISTENT_DIR = "persistent-data"
     PERSISTENT_MAX_MB = env_int("PERSISTENT_MAX_MB", 100)
+
+    # --- Bot Manager & Kocheng Runner ---------------------------------------
+    # Panel harus dapat dijangkau runner dari internet (HTTPS/WSS publik).
+    # Kosong = agent runner tidak dimulai (fitur bot nonaktif di sesi itu).
+    BOT_AGENT_BASE_URL = os.getenv("BOT_AGENT_BASE_URL", "").strip().rstrip("/")
+    BOT_MAX_EXTRACT_BYTES = env_int("BOT_MAX_EXTRACT_BYTES", 200 * 1024 * 1024)
+    BOT_MAX_DOWNLOAD_BYTES = env_int("BOT_MAX_DOWNLOAD_BYTES", 100 * 1024 * 1024)
+    BOT_MAX_PROJECT_FILES = env_int("BOT_MAX_PROJECT_FILES", 2000)
+    BOT_LOG_RETENTION = env_int("BOT_LOG_RETENTION", 2000)
     PERSISTENT_SYNC_MINUTES = env_int("PERSISTENT_SYNC_MINUTES", 5)
 
     # --- Resource runner & cache storage -----------------------------------
@@ -191,7 +204,7 @@ class Config:
     # marker versi lebih lama otomatis diunggah ulang pada START/sync
     # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
-    RDP_TEMPLATE_VERSION = 5
+    RDP_TEMPLATE_VERSION = 6
 
     # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
     # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya

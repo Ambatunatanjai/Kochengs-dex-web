@@ -17,7 +17,7 @@ from typing import Any
 
 from flask import current_app
 
-from . import db, gateway
+from . import agent_tokens, db, gateway
 from .crypto import EncryptionError, decrypt_text, encrypt_text, generate_password
 from .github import GitHubClient, GitHubError
 from .tailscale import validate_auth_key
@@ -1462,6 +1462,7 @@ def _mark_session_failed(session_id: int, user_id: int, message: str) -> None:
         (message[:1000], db.iso(), db.iso(), session_id),
     )
     gateway.release_tunnel(session_id)
+    agent_tokens.revoke_token(session_id)
     db.add_activity(user_id, message[:500], "error", "provisioning")
 
 
@@ -1533,6 +1534,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
 
         if _cancel_requested(session_id):
             gateway.release_tunnel(session_id)
+            agent_tokens.revoke_token(session_id)
             _set_progress(session_id, "cancelled", "Provisioning dibatalkan", "cancelled")
             db.execute(
                 "UPDATE rdp_sessions SET conclusion = 'cancelled', finished_at = ? WHERE id = ?",
@@ -1596,6 +1598,15 @@ def _provision(app, user_id: int, session_id: int) -> None:
             "PERSISTENT_RESTORE_ENABLED",
             "1" if (run_persistent and run_restore) else "0",
         )
+        # Kocheng Runner: token agent per sesi hanya diteruskan bila
+        # panel terjangkau runner dari internet; plaintext dibersihkan
+        # dari DB segera setelah diteruskan ke runner.
+        bot_token = agent_tokens.session_token(session_id)
+        bot_base_url = str(_cfg("BOT_AGENT_BASE_URL", "") or "").strip().rstrip("/")
+        if bot_token and bot_base_url:
+            client.set_secret(full_name, "BOT_AGENT_TOKEN", bot_token)
+            client.set_secret(full_name, "BOT_AGENT_URL", bot_base_url)
+            agent_tokens.clear_token(session_id)
         client.set_secret(
             full_name,
             "PERSISTENT_MAX_MB",
@@ -1620,6 +1631,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
 
         if _cancel_requested(session_id):
             gateway.release_tunnel(session_id)
+            agent_tokens.revoke_token(session_id)
             _set_progress(session_id, "cancelled", "Provisioning dibatalkan", "cancelled")
             db.execute(
                 "UPDATE rdp_sessions SET conclusion = 'cancelled', finished_at = ? WHERE id = ?",
@@ -1941,6 +1953,18 @@ def start_session(
             with _worker_lock:
                 _active_workers.discard(user_id)
             raise ConfigError(str(exc)) from exc
+
+    # Kocheng Runner: token agent per sesi (best-effort — kegagalan di
+    # sini tidak boleh menggagalkan sesi RDP; agent tidak akan dimulai
+    # dan Bot Manager melaporkan agent offline secara jujur).
+    try:
+        agent_tokens.allocate_token(
+            user_id,
+            session_id,
+            db.iso(now_dt + timedelta(minutes=int(choice["duration_minutes"]))),
+        )
+    except Exception:
+        current_app.logger.warning("Alokasi token Kocheng Runner gagal untuk sesi %s", session_id)
 
     db.add_activity(
         user_id,
@@ -2337,6 +2361,7 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             # Workflow selesai/berhenti terkonfirmasi GitHub: tunnel pasti
             # mati bersama runner, alokasi port baru boleh dilepas.
             gateway.release_tunnel(int(row["id"]))
+            agent_tokens.revoke_token(int(row["id"]))
         else:
             gateway.update_tunnel_expiry(int(row["id"]), expires_at)
             if gateway_status == "ready":
@@ -2612,6 +2637,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
             db.add_activity(user_id, "Auto-run dinonaktifkan atas permintaan pengguna.", "warning", "session")
             security_audit(user_id, "auto_run_disabled_by_stop", f"session={row['id']}")
         gateway.release_tunnel(int(row["id"]))
+        agent_tokens.revoke_token(int(row["id"]))
         return {
             "ok": True,
             "active": False,
@@ -2693,6 +2719,7 @@ def stop_session(user, wait_seconds: int = 0) -> dict[str, Any]:
         # GitHub mengonfirmasi workflow berhenti: FRPC pada runner pasti
         # mati, alokasi port gateway sesi ini aman dilepas.
         gateway.release_tunnel(int(row["id"]))
+        agent_tokens.revoke_token(int(row["id"]))
     _refresh_latest(user_id, force=True)
     fresh = latest_session_row(user_id)
     db.add_activity(
@@ -2789,6 +2816,7 @@ def _mark_session_expired(row, *, from_completed: bool = False) -> bool:
     if not cursor.rowcount:
         return False
     gateway.release_tunnel(int(row["id"]))
+    agent_tokens.revoke_token(int(row["id"]))
     user_id = int(row["user_id"])
     suffix = " Auto-run akan menjalankan sesi baru." if was_auto else ""
     db.add_activity(user_id, f"Sesi RDP kedaluwarsa dan dihentikan otomatis.{suffix}", "warning", "session")

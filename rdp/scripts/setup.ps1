@@ -56,6 +56,7 @@ $FrpVersion = "0.72.0"
 $FrpcZipSha256 = "5197c1b69564089cdc229fc1260a0e25db1e722b1b7db45fe1542c3c43edf9ae"
 $script:FrpcProcess = $null
 $script:FrpcReady = $false
+$script:BotAgentProcess = $null
 
 function Write-Step($message) {
   Write-Host ""
@@ -267,6 +268,136 @@ transport.useEncryption = true
     Start-Sleep -Seconds 5
   }
   throw "FRPC tunnel did not become ready on gateway port $GatewayPort within 120 seconds."
+}
+
+function Optimize-RunnerDisk {
+  # Audit ringan + pembersihan cache yang dapat dibuat ulang saja.
+  # TIDAK menyentuh: Chrome/Edge binary, komponen RDP, driver, runtime
+  # Node/Python, toolcache GitHub, data persistent/project pengguna.
+  try {
+    Write-Step "Optimizing runner disk (safe regenerable caches only)"
+    $beforeFree = [long](Get-PSDrive C).Free
+    $candidates = @(
+      @{ Label = "TEMP"; Path = $env:TEMP },
+      @{ Label = "Windows Temp"; Path = "C:\Windows\Temp" },
+      @{ Label = "npm cache"; Path = (Join-Path $env:LOCALAPPDATA "npm-cache") },
+      @{ Label = "pip cache"; Path = (Join-Path $env:LOCALAPPDATA "pip\cache") }
+    )
+    foreach ($candidate in $candidates) {
+      if ($candidate.Path -and (Test-Path $candidate.Path)) {
+        $sizeMb = 0
+        try {
+          $sizeMb = [Math]::Round(((Get-ChildItem -Path $candidate.Path -Recurse -File -Force -ErrorAction SilentlyContinue | Measure-Object -Property Length -Sum).Sum / 1MB), 1)
+        } catch { }
+        Write-Ok "cache audit: $($candidate.Label) = $sizeMb MB ($($candidate.Path))"
+      }
+    }
+    foreach ($candidate in $candidates) {
+      if ($candidate.Path -and (Test-Path $candidate.Path)) {
+        Get-ChildItem -Path $candidate.Path -Force -ErrorAction SilentlyContinue | Remove-Item -Recurse -Force -ErrorAction SilentlyContinue
+      }
+    }
+    $npm = Get-Command npm -ErrorAction SilentlyContinue
+    if ($npm) {
+      try { & $npm.Source cache clean --force 2>$null | Out-Null } catch { }
+    }
+    $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pythonCmd) {
+      try { & $pythonCmd.Source -m pip cache purge 2>$null | Out-Null } catch { }
+    }
+    $browserRoots = @(
+      (Join-Path $env:LOCALAPPDATA "Google\Chrome\User Data"),
+      (Join-Path $env:LOCALAPPDATA "Microsoft\Edge\User Data")
+    )
+    foreach ($root in $browserRoots) {
+      if (-not (Test-Path $root)) { continue }
+      foreach ($profile in (Get-ChildItem -Path $root -Directory -ErrorAction SilentlyContinue)) {
+        foreach ($cacheName in @("Cache", "Code Cache", "GPUCache")) {
+          $cachePath = Join-Path $profile.FullName $cacheName
+          if (Test-Path $cachePath) {
+            Remove-Item -Path $cachePath -Recurse -Force -ErrorAction SilentlyContinue
+          }
+        }
+      }
+    }
+    $afterFree = [long](Get-PSDrive C).Free
+    $freedGb = [Math]::Round(($afterFree - $beforeFree) / 1GB, 2)
+    Write-Ok "disk optimization done (C: free before $([Math]::Round($beforeFree/1GB,2)) GB, after $([Math]::Round($afterFree/1GB,2)) GB, freed approx $freedGb GB)"
+  } catch {
+    Write-Skip "disk optimization skipped: $($_.Exception.Message)"
+  }
+}
+
+function Start-KochRunner {
+  if ([string]::IsNullOrWhiteSpace($env:BOT_AGENT_TOKEN) -or [string]::IsNullOrWhiteSpace($env:BOT_AGENT_URL)) {
+    Write-Skip "Kocheng Runner not configured for this session (missing BOT_AGENT_TOKEN/BOT_AGENT_URL)."
+    return
+  }
+  try {
+    $agentDir = "C:\ProgramData\Kochengsdex\bot-agent"
+    if (-not (Test-Path $agentDir)) { New-Item -ItemType Directory -Path $agentDir -Force | Out-Null }
+    $pidFile = Join-Path $agentDir "koch-runner.pid"
+    if (Test-Path $pidFile) {
+      $oldPid = 0
+      if ([int]::TryParse((Get-Content $pidFile -Raw -ErrorAction SilentlyContinue), [ref]$oldPid) -and $oldPid -gt 0) {
+        $old = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
+        if ($old) {
+          Write-Skip "Kocheng Runner already running (pid $oldPid); single instance kept."
+          $script:BotAgentProcess = $old
+          return
+        }
+      }
+    }
+    $python = $null
+    $pythonArgs = @()
+    $pythonCmd = Get-Command python -ErrorAction SilentlyContinue
+    if ($pythonCmd) {
+      $python = $pythonCmd.Source
+    } else {
+      $pyCmd = Get-Command py -ErrorAction SilentlyContinue
+      if ($pyCmd) { $python = $pyCmd.Source; $pythonArgs = @("-3") }
+    }
+    if (-not $python) { throw "Python not found for Kocheng Runner." }
+    $agentScript = Join-Path $RepoRoot "agent\koch-runner.py"
+    if (-not (Test-Path $agentScript)) { throw "Kocheng Runner script was not found in the repository." }
+    Remove-Item -Path (Join-Path $agentDir "stop") -Force -ErrorAction SilentlyContinue
+    $agentConfig = @{
+      panel_url   = $env:BOT_AGENT_URL
+      token       = $env:BOT_AGENT_TOKEN
+      repo_root   = $RepoRoot
+      project_dir = "C:\KochengsdexData\bot-project"
+      run_id      = $env:GITHUB_RUN_ID
+      config_dir  = $agentDir
+    }
+    [System.IO.File]::WriteAllText(
+      (Join-Path $agentDir "config.json"),
+      ($agentConfig | ConvertTo-Json),
+      (New-Object System.Text.UTF8Encoding($false))
+    )
+    $script:BotAgentProcess = Start-Process -FilePath $python `
+      -ArgumentList (@($pythonArgs) + @("-u", "`"$agentScript`"", "`"$(Join-Path $agentDir "config.json")`"")) `
+      -WorkingDirectory $agentDir -WindowStyle Hidden -PassThru `
+      -RedirectStandardOutput (Join-Path $agentDir "bot-agent.log") `
+      -RedirectStandardError (Join-Path $agentDir "bot-agent.err.log")
+    Write-Ok "Kocheng Runner started (pid $($script:BotAgentProcess.Id))"
+  } catch {
+    Write-Skip "Kocheng Runner could not be started: $($_.Exception.Message)"
+  }
+}
+
+function Stop-KochRunner {
+  try {
+    $agentDir = "C:\ProgramData\Kochengsdex\bot-agent"
+    $stopFile = Join-Path $agentDir "stop"
+    New-Item -ItemType File -Path $stopFile -Force -ErrorAction SilentlyContinue | Out-Null
+    if ($script:BotAgentProcess -and -not $script:BotAgentProcess.HasExited) {
+      $script:BotAgentProcess.WaitForExit(6000) | Out-Null
+      if (-not $script:BotAgentProcess.HasExited) {
+        Stop-Process -Id $script:BotAgentProcess.Id -Force -ErrorAction SilentlyContinue
+      }
+    }
+  } catch { }
+  $script:BotAgentProcess = $null
 }
 
 function Stop-FrpcTunnel {
@@ -640,6 +771,8 @@ try {
   Write-Skip "some telemetry policies could not be written"
 }
 
+Optimize-RunnerDisk
+
 # High performance power plan, without touching sleep behaviour of the guest OS.
 & powercfg.exe /setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c 2>$null
 
@@ -792,6 +925,10 @@ if ($ConnectionMode -eq "gateway") {
 # desktop is already complete when the user connects.
 Restore-PersistentData
 
+# Kocheng Runner (Bot Manager agent): starts after restore so the bot
+# project is already on disk; it registers with the panel outbound.
+Start-KochRunner
+
 # ---------------------------------------------------------------------------
 # Readiness
 # ---------------------------------------------------------------------------
@@ -933,6 +1070,10 @@ while ($true) {
     Write-Host "[Kochengsdex] FRPC exited; restarting the gateway tunnel"
     try { Start-FrpcTunnel } catch { Write-Host "    FRPC restart failed; panel endpoint verification will fail closed" }
   }
+  if ($script:BotAgentProcess -and $script:BotAgentProcess.HasExited) {
+    Write-Host "[Kochengsdex] Kocheng Runner exited; restarting it"
+    Start-KochRunner
+  }
   $changed = $PersistentEnabled -and ((Get-PersistentFingerprint) -ne $script:PersistentFingerprint)
   $sinceSync = ((Get-Date) - $lastPersistentSync).TotalSeconds
   if (($changed -and $sinceSync -ge 45) -or ($sinceSync -ge ($PersistentSyncMin * 60))) {
@@ -944,6 +1085,7 @@ while ($true) {
 }
 # Snapshot akhir sebelum runner dimatikan (hanya tercapai bila loop habis
 # secara wajar; cancel mendadak oleh GitHub tidak menjamin langkah ini).
+Stop-KochRunner
 Sync-PersistentData
 Update-RunnerMetrics
 Stop-FrpcTunnel

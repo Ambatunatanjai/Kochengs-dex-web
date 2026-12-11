@@ -73,11 +73,12 @@ def create_app(config_object=Config, overrides: dict | None = None) -> Flask:
     db.init_app(app)
     security.init_app(app)
 
-    from . import admin, auth, dashboard, google_auth, health
+    from . import admin, auth, bot, dashboard, google_auth, health
 
     app.register_blueprint(auth.bp)
     app.register_blueprint(google_auth.bp)
     app.register_blueprint(dashboard.bp)
+    app.register_blueprint(bot.bp)
     app.register_blueprint(admin.bp)
     app.register_blueprint(health.bp)
 
@@ -120,6 +121,7 @@ def _register_context(app: Flask) -> None:
         "js/activity.js",
         "js/backup.js",
         "js/settings.js",
+        "js/bot.js",
         "js/repository.js",
         "js/monitor.js",
         "js/landing.js",

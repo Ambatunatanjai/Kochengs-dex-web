@@ -86,6 +86,8 @@ jobs:
           SESSION_MINUTES: ${{ secrets.SESSION_MINUTES }}
           PERSISTENT_ENABLED: ${{ secrets.PERSISTENT_ENABLED }}
           PERSISTENT_RESTORE_ENABLED: ${{ secrets.PERSISTENT_RESTORE_ENABLED }}
+          BOT_AGENT_TOKEN: ${{ secrets.BOT_AGENT_TOKEN }}
+          BOT_AGENT_URL: ${{ secrets.BOT_AGENT_URL }}
           PERSISTENT_MAX_MB: ${{ secrets.PERSISTENT_MAX_MB }}
           PERSISTENT_SYNC_MINUTES: ${{ secrets.PERSISTENT_SYNC_MINUTES }}
         run: ./scripts/setup.ps1

@@ -1,0 +1,337 @@
+/* Bot Manager: status, kontrol, file manager, konsol realtime (polling). */
+(function () {
+  "use strict";
+  if (!window.KDS) return;
+  const { api, toast, confirmAction, copyText, setText, show } = window.KDS;
+  if (!document.querySelector("[data-bot-root]")) return;
+
+  const state = {
+    path: "",
+    sinceId: 0,
+    paused: false,
+    buffered: [],
+    statusTimer: null,
+    logTimer: null,
+  };
+  const el = {
+    console: document.querySelector("[data-bot-console]"),
+    autoscroll: document.querySelector("[data-console-autoscroll]"),
+    pauseBtn: document.querySelector("[data-console-pause]"),
+    body: document.querySelector("[data-fm-body]"),
+    crumbs: document.querySelector("[data-fm-crumbs]"),
+    uploadInput: document.querySelector("[data-fm-upload-input]"),
+    progressWrap: document.querySelector("[data-fm-progress-wrap]"),
+    progressBar: document.querySelector("[data-fm-progress-bar]"),
+    progressLabel: document.querySelector("[data-fm-progress-label]"),
+  };
+
+  function fmtMB(bytes) {
+    if (bytes == null) return "—";
+    return `${(Number(bytes) / (1024 * 1024)).toFixed(2)} MB`;
+  }
+  function fmtUptime(seconds) {
+    if (seconds == null) return "Bot tidak sedang berjalan.";
+    const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60), s = seconds % 60;
+    return h > 0 ? `Berjalan ${h} j ${m} m ${s} d` : m > 0 ? `Berjalan ${m} m ${s} d` : `Berjalan ${s} d`;
+  }
+  function toneFor(status) {
+    return { running: "ok", starting: "active", restarting: "active", stopping: "warn", crashed: "error", error: "error", offline: "idle" }[status] || "idle";
+  }
+  function fmtTime(iso) {
+    const d = new Date(iso || "");
+    if (Number.isNaN(d.getTime())) return "";
+    return new Intl.DateTimeFormat("id-ID", { hour: "2-digit", minute: "2-digit", second: "2-digit", timeZone: "Asia/Jakarta" }).format(d) + " WIB";
+  }
+
+  function renderStatus(data) {
+    const bot = data.bot || {};
+    setText("[data-bot-status-label]", String(bot.status || "offline").toUpperCase());
+    setText("[data-bot-state]", String(bot.status || "offline").toUpperCase());
+    const badge = document.querySelector("[data-bot-state-badge]");
+    if (badge) { badge.dataset.tone = toneFor(bot.status); badge.textContent = bot.status || "offline"; }
+    const pill = document.querySelector("[data-bot-pill]");
+    if (pill) pill.dataset.tone = toneFor(bot.status);
+    setText("[data-bot-uptime]", fmtUptime(bot.uptime_seconds));
+    setText("[data-bot-error]", bot.error || "");
+    setText("[data-agent-state]", data.agent?.online ? "Online" : "Offline");
+    const ab = document.querySelector("[data-agent-badge]");
+    if (ab) { ab.dataset.tone = data.agent?.online ? "ok" : "idle"; ab.textContent = data.agent?.hostname || "—"; }
+    setText("[data-agent-detail]", data.agent?.online ? "Agent terhubung dari sesi RDP aktif." : `Heartbeat terakhir: ${data.agent?.last_seen_at ? fmtTime(data.agent.last_seen_at) : "belum pernah"}.`);
+    setText("[data-bot-project]", `${data.project?.file_count ?? 0} file`);
+    setText("[data-bot-runtime]", data.runtime || "auto");
+    setText("[data-bot-entry]", data.entry_point || "otomatis");
+    setText("[data-bot-cpu]", bot.cpu_percent != null ? `${Number(bot.cpu_percent).toFixed(1)} %` : "—");
+    setText("[data-bot-mem]", bot.mem_mb != null ? `${Number(bot.mem_mb).toFixed(1)} MB` : "—");
+    show(document.querySelector("[data-bot-rdp-warning]"), !data.session?.active);
+    const sb = document.querySelector("[data-bot-session-badge]");
+    if (sb) sb.textContent = data.session?.active ? `RDP aktif · ${data.session.connection_mode || ""}` : "RDP nonaktif";
+  }
+
+  async function loadStatus() {
+    try {
+      renderStatus(await api("/api/bot/status"));
+    } catch (e) { /* dijaga oleh polling berikutnya */ }
+  }
+
+  function appendLine(item) {
+    const row = document.createElement("div");
+    row.className = `bot-console-line is-${item.stream || "stdout"}`;
+    const time = document.createElement("span");
+    time.className = "bot-console-time";
+    time.textContent = `[${fmtTime(item.ts || item.created_at)}]`;
+    const text = document.createElement("span");
+    text.textContent = item.line || "";
+    row.append(time, text);
+    el.console?.appendChild(row);
+    while (el.console && el.console.children.length > 500) el.console.firstChild.remove();
+    if (el.autoscroll?.checked) el.console.scrollTop = el.console.scrollHeight;
+  }
+
+  async function loadLogs() {
+    try {
+      const data = await api(`/api/bot/logs?since_id=${state.sinceId}&limit=300`);
+      state.sinceId = data.latest_id || state.sinceId;
+      const lines = data.lines || [];
+      if (state.paused) {
+        state.buffered.push(...lines);
+        setText("[data-console-meta]", `${state.buffered.length} baris baru tertahan (pause).`);
+        return;
+      }
+      lines.forEach(appendLine);
+      if (lines.length) setText("[data-console-meta]", `${lines.length} baris baru · waktu WIB.`);
+    } catch (e) { /* polling berikutnya mencoba lagi */ }
+  }
+
+  function renderCrumbs() {
+    if (!el.crumbs) return;
+    el.crumbs.innerHTML = "";
+    const mk = (label, path) => {
+      const b = document.createElement("button");
+      b.type = "button"; b.className = "btn btn-link fm-crumb"; b.textContent = label;
+      b.addEventListener("click", () => loadFiles(path));
+      return b;
+    };
+    const parts = state.path ? state.path.split("/") : [];
+    el.crumbs.appendChild(mk("bot-project", ""));
+    let acc = "";
+    for (const part of parts) {
+      acc = acc ? `${acc}/${part}` : part;
+      const sep = document.createElement("span"); sep.textContent = "/"; sep.className = "fm-crumb-sep";
+      el.crumbs.append(sep, mk(part, acc));
+    }
+    setText("[data-fm-path-label]", state.path ? `/${state.path}` : "/");
+  }
+
+  function fmButton(label, className, fn) {
+    const b = document.createElement("button");
+    b.type = "button"; b.className = className; b.textContent = label;
+    b.addEventListener("click", fn);
+    return b;
+  }
+
+  async function loadFiles(path) {
+    state.path = path || "";
+    renderCrumbs();
+    if (!el.body) return;
+    el.body.innerHTML = '<tr><td colspan="3">Memuat…</td></tr>';
+    try {
+      const data = await api(`/api/bot/files?path=${encodeURIComponent(state.path)}`);
+      el.body.innerHTML = "";
+      if (!data.items?.length) {
+        el.body.innerHTML = '<tr><td colspan="3">Folder kosong. Unggah file atau ZIP untuk memulai project.</td></tr>';
+        return;
+      }
+      for (const item of data.items) {
+        const tr = document.createElement("tr");
+        const nameTd = document.createElement("td");
+        if (item.type === "dir") {
+          const b = fmButton(`📁 ${item.name}`, "btn btn-link fm-dir-link", () => loadFiles(item.path));
+          nameTd.appendChild(b);
+        } else {
+          const span = document.createElement("span");
+          span.textContent = item.is_zip ? `🗜️ ${item.name}` : `📄 ${item.name}`;
+          nameTd.appendChild(span);
+        }
+        const sizeTd = document.createElement("td");
+        sizeTd.textContent = item.type === "dir" ? "—" : fmtMB(item.size_bytes);
+        const act = document.createElement("td");
+        const wrap = document.createElement("div");
+        wrap.className = "backup-row-actions";
+        const dl = document.createElement("a");
+        dl.className = "btn btn-ghost"; dl.textContent = "Download"; dl.href = `/api/bot/files/download?path=${encodeURIComponent(item.path)}`;
+        wrap.appendChild(dl);
+        if (item.is_zip) {
+          wrap.appendChild(fmButton("Extract", "btn btn-ghost", () => extractZip(item.path)));
+        }
+        wrap.appendChild(fmButton("Rename", "btn btn-ghost", () => renameItem(item)));
+        wrap.appendChild(fmButton("Hapus", "btn btn-danger", () => deleteItem(item)));
+        act.appendChild(wrap);
+        tr.append(nameTd, sizeTd, act);
+        el.body.appendChild(tr);
+      }
+    } catch (e) {
+      el.body.innerHTML = "";
+      const tr = document.createElement("tr");
+      tr.innerHTML = "<td colspan=\"3\"></td>";
+      tr.firstChild.textContent = e.message || "Gagal memuat file.";
+      el.body.appendChild(tr);
+    }
+  }
+
+  async function extractZip(path) {
+    try {
+      const data = await api("/api/bot/files/extract", { method: "POST", body: { path } });
+      toast(data.message || "Ekstraksi selesai.", "success");
+      loadFiles(state.path);
+    } catch (e) { toast(e.message || "Ekstraksi gagal.", "error"); }
+  }
+
+  async function deleteItem(item) {
+    const ok = await confirmAction({
+      title: "Hapus permanen?",
+      message: `${item.type === "dir" ? "Folder" : "File"} "${item.name}" akan dihapus permanen dari project. Tindakan ini tidak dapat dibatalkan.`,
+      accept: "Ya, hapus permanen", danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await api("/api/bot/files/action", { method: "POST", body: { action: "delete", path: item.path } });
+      toast(data.message || "Dihapus.", "success");
+      loadFiles(state.path);
+    } catch (e) { toast(e.message || "Penghapusan gagal.", "error"); }
+  }
+
+  async function renameItem(item) {
+    const next = window.prompt(`Nama baru untuk "${item.name}" (tanpa garis miring):`, item.name);
+    if (!next || next === item.name) return;
+    try {
+      const data = await api("/api/bot/files/action", { method: "POST", body: { action: "rename", path: item.path, new_name: next } });
+      toast(data.message || "Berhasil diganti nama.", "success");
+      loadFiles(state.path);
+    } catch (e) { toast(e.message || "Rename gagal.", "error"); }
+  }
+
+  function uploadFiles(fileList) {
+    const files = [...(fileList || [])];
+    if (!files.length) return;
+    const form = new FormData();
+    files.forEach((f) => form.append("files", f));
+    form.append("path", state.path);
+    show(el.progressWrap, true);
+    if (el.progressBar) el.progressBar.style.width = "0%";
+    setText("[data-fm-progress-label]", `Mengunggah ${files.length} file…`);
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", "/api/bot/files/upload");
+    window.KDS.csrfHeader?.(xhr);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) {
+        const pct = Math.round((e.loaded / e.total) * 100);
+        if (el.progressBar) el.progressBar.style.width = `${pct}%`;
+        setText("[data-fm-progress-label]", `Mengunggah… ${pct}%`);
+      }
+    };
+    xhr.onload = () => {
+      show(el.progressWrap, false);
+      try {
+        const data = JSON.parse(xhr.responseText || "{}");
+        if (xhr.status >= 200 && xhr.status < 300) {
+          toast(data.message || "Upload selesai.", "success");
+          loadFiles(state.path); loadStatus();
+        } else {
+          toast(data.error || "Upload gagal.", "error");
+        }
+      } catch { toast("Upload gagal.", "error"); }
+    };
+    xhr.onerror = () => { show(el.progressWrap, false); toast("Upload gagal (jaringan).", "error"); };
+    xhr.send(form);
+  }
+
+  async function sendCommand(type, button) {
+    if (type === "stop" || type === "restart") {
+      const ok = await confirmAction({
+        title: type === "stop" ? "Stop bot?" : "Restart bot?",
+        message: type === "stop" ? "Proses bot akan dihentikan. RDP tetap berjalan." : "Proses bot lama dihentikan dulu, lalu bot dijalankan ulang.",
+        accept: type === "stop" ? "Ya, stop" : "Ya, restart", danger: type === "stop",
+      });
+      if (!ok) return;
+    }
+    const original = button?.innerHTML || "";
+    if (button) { button.disabled = true; button.textContent = "Mengirim…"; }
+    try {
+      const data = await api("/api/bot/command", { method: "POST", body: { type } });
+      setText("[data-bot-command-status]", data.message || `Perintah ${type} dikirim.`);
+      toast(data.message || "Perintah dikirim.", "success");
+      loadStatus();
+    } catch (e) {
+      setText("[data-bot-command-status]", e.message || "Perintah gagal.");
+      toast(e.message || "Perintah gagal.", "error");
+    } finally {
+      if (button) { button.disabled = false; button.innerHTML = original; }
+    }
+  }
+
+  document.querySelectorAll("[data-bot-command]").forEach((b) => {
+    b.addEventListener("click", () => sendCommand(b.dataset.botCommand, b));
+  });
+
+  document.querySelector("[data-bot-config-form]")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const statusEl = form.querySelector("[data-bot-config-status]");
+    try {
+      const data = await api("/api/bot/config", {
+        method: "POST",
+        body: {
+          runtime: form.querySelector("[data-bot-runtime-input]").value,
+          entry_point: form.querySelector("[data-bot-entry-input]").value,
+          auto_start: Boolean(form.querySelector("[data-bot-autostart-input]")?.checked),
+        },
+      });
+      if (statusEl) statusEl.textContent = data.message || "Konfigurasi disimpan.";
+      toast(data.message || "Konfigurasi disimpan.", "success");
+      renderStatus(data);
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || "Penyimpanan gagal.";
+      toast(e.message || "Penyimpanan gagal.", "error");
+    }
+  });
+
+  el.uploadInput?.addEventListener("change", () => { uploadFiles(el.uploadInput.files); el.uploadInput.value = ""; });
+  document.querySelector("[data-fm-refresh]")?.addEventListener("click", () => loadFiles(state.path));
+  document.querySelector("[data-fm-mkdir]")?.addEventListener("click", async () => {
+    const name = window.prompt("Nama folder baru:");
+    if (!name) return;
+    try {
+      const data = await api("/api/bot/files/action", { method: "POST", body: { action: "mkdir", path: state.path ? `${state.path}/${name}` : name } });
+      toast(data.message || "Folder dibuat.", "success");
+      loadFiles(state.path);
+    } catch (e) { toast(e.message || "Gagal membuat folder.", "error"); }
+  });
+
+  el.pauseBtn?.addEventListener("click", () => {
+    state.paused = !state.paused;
+    el.pauseBtn.textContent = state.paused ? "Lanjutkan" : "Pause";
+    if (!state.paused && state.buffered.length) {
+      const buffered = state.buffered; state.buffered = [];
+      buffered.forEach(appendLine);
+      setText("[data-console-meta]", "Menampilkan log tertahan.");
+    }
+  });
+  document.querySelector("[data-console-clear]")?.addEventListener("click", () => { if (el.console) el.console.innerHTML = ""; });
+  document.querySelector("[data-console-copy]")?.addEventListener("click", async () => {
+    try { await copyText(el.console?.innerText || "", "Log disalin."); } catch (e) { toast(e.message || "Gagal menyalin.", "error"); }
+  });
+
+  // KDS menyediakan csrfToken langsung; helper header tidak selalu ada.
+  if (!window.KDS.csrfHeader) {
+    window.KDS.csrfHeader = (xhr) => { try { xhr.setRequestHeader("X-CSRF-Token", window.KDS.csrfToken); } catch {} };
+  }
+
+  loadFiles("");
+  loadStatus();
+  loadLogs();
+  state.statusTimer = window.setInterval(loadStatus, 5000);
+  state.logTimer = window.setInterval(loadLogs, 3000);
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) { loadStatus(); loadLogs(); }
+  });
+})();
