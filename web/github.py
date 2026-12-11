@@ -505,6 +505,39 @@ class GitHubClient:
         )
         return list((data or {}).get("tree", [])), bool((data or {}).get("truncated"))
 
+    def get_file_bytes(self, full_name: str, path: str, ref: str | None = None) -> bytes | None:
+        """Baca file sebagai bytes mentah (backup/restore tidak merusak biner)."""
+        contents = self.get_contents(full_name, path, ref=ref)
+        if contents is None:
+            return None
+        if isinstance(contents, list):
+            raise GitHubError(f"'{path}' adalah direktori, bukan file.")
+        content = contents.get("content")
+        if content:
+            try:
+                return base64.b64decode(content)
+            except (ValueError, TypeError) as exc:
+                raise GitHubError(f"Tidak dapat membaca '{path}' dari GitHub.") from exc
+        params = {"ref": ref} if ref else None
+        response = self._request(
+            "GET",
+            f"/repos/{full_name}/contents/{path}",
+            params=params,
+            headers={"Accept": "application/vnd.github.raw"},
+            allow_redirects=True,
+        )
+        if response.status_code == 200 and response.content:
+            return response.content
+        return None
+
+    def list_commits_for_path(self, full_name: str, path: str, per_page: int = 1) -> list[dict[str, Any]]:
+        data = self._json(
+            "GET",
+            f"/repos/{full_name}/commits",
+            params={"path": path, "per_page": per_page},
+        )
+        return list(data or [])
+
     def download_run_logs(self, full_name: str, run_id: int) -> bytes:
         try:
             response = self._request(

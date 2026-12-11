@@ -40,6 +40,13 @@ def tick(app) -> dict[str, list[int]]:
             result["started"] = rdp.run_auto_run_due(app)
         except Exception:
             logger.exception("rdp_scheduler: run_auto_run_due gagal")
+        try:
+            # Ukuran persistent/repository diperbarui dari kondisi aktual
+            # GitHub secara berkala (terbatas per batch); kegagalan hanya
+            # mempertahankan nilai cache terakhir, tidak menghentikan tick.
+            rdp.refresh_storage_caches()
+        except Exception:
+            logger.exception("rdp_scheduler: refresh_storage_caches gagal")
     return result
 
 

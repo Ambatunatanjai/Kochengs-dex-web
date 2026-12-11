@@ -50,6 +50,15 @@ melalui tailnet Tailscale pengguna.
   aktif/nonaktif tidak menghapus data lama; tombol **Reset Data RDP**
   menghapusnya permanen setelah konfirmasi (hanya milik pengguna yang
   bersangkutan, dan hanya saat tidak ada sesi aktif).
+- Halaman terpisah per fungsi: **Dashboard** (ringkasan status RDP, resource
+  runner aktual CPU/RAM/disk dari snapshot runner, ukuran penyimpanan &
+  repository yang diperbarui berkala scheduler dari GitHub API),
+  **RDP** (info koneksi, dropdown durasi, auto-run, persistent storage),
+  **Kontrol RDP** (Start/Stop/Restart), **Activity Log** (timeline aktivitas
+  dengan filter tingkat/sumber/pencarian), **Backup** (arsip zip
+  `persistent-data/` di folder `backups/` repository pengguna: buat,
+  pulihkan, hapus — hanya saat tidak ada sesi aktif), Live Monitor,
+  Repository, dan Pengaturan.
 - Tombol salin IP/username/password dan panduan koneksi RDP.
 - Satu sesi aktif per pengguna, dijaga oleh partial unique index di database.
 - Template proyek RDP dapat disinkronkan ulang tanpa menimpa `connection.json`
@@ -202,6 +211,9 @@ Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
 | POST | `/api/stop` | batalkan workflow, tunggu konfirmasi, matikan auto-run sesi |
 | POST | `/api/restart` | stop terkonfirmasi lalu start baru (pilihan sesi sebelumnya dipertahankan bila body kosong) |
 | POST | `/api/auto-run` | aktif/nonaktifkan auto-run sesi terakhir (hanya sesi 6 jam) |
+| POST | `/api/rdp/preferences` | simpan preferensi durasi/auto-run halaman RDP untuk START berikutnya |
+| GET/POST | `/api/backups`, `/api/backups/create`, `/api/backups/restore`, `/api/backups/delete` | kelola arsip backup persistent-data (zip di `backups/`) |
+| GET | `/api/activity?level=&source=&q=` | activity log milik pengguna dengan filter |
 | GET/POST | `/api/persistent` | status / aktif-nonaktifkan persistent storage (?refresh=1 hitung ulang ukuran dari repository) |
 | POST | `/api/persistent/reset` | hapus permanen persistent data milik pengguna (body `{confirm: true}`) |
 | POST | `/api/repository/sync` | unggah ulang file proyek |
@@ -257,6 +269,13 @@ diketahui.
 - Durasi 6 jam dibatasi timeout job GitHub (360 menit sejak job mulai),
   termasuk waktu setup runner; masa aktif penuh dihitung sejak RDP siap
   dengan batas keras tersebut.
+- Resource runner (CPU/RAM/disk) hanya tersedia sebagai snapshot berkala
+  yang ditulis runner ke `metrics.json` di repository (dan `connection.json`
+  saat sesi siap). Di luar sesi aktif Dashboard menampilkan kapasitas
+  standar runner windows-latest dan pemakaian "—", bukan angka karangan.
+  Ukuran storage/repository adalah cache yang diperbarui scheduler dari
+  GitHub API (`STORAGE_CACHE_REFRESH_MINUTES`, default 10 menit); bila
+  pembacaan gagal, nilai terakhir beserta waktu pemeriksaannya dipertahankan.
 
 ## Lisensi dan atribusi
 

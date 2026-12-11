@@ -135,6 +135,27 @@ class Config:
     PERSISTENT_DIR = "persistent-data"
     PERSISTENT_MAX_MB = env_int("PERSISTENT_MAX_MB", 100)
     PERSISTENT_SYNC_MINUTES = env_int("PERSISTENT_SYNC_MINUTES", 5)
+
+    # --- Resource runner & cache storage -----------------------------------
+    # Kapasitas standar runner windows-latest GitHub-hosted hanya dipakai
+    # sebagai label kapasitas bila snapshot aktual dari runner belum ada;
+    # nilai TERPAKAI tidak pernah dikarang (None bila tidak ada sampel).
+    RUNNER_STANDARD_CPU_COUNT = 4
+    RUNNER_STANDARD_RAM_BYTES = 16 * 1024 * 1024 * 1024
+    RUNNER_STANDARD_DISK_BYTES = 14 * 1024 * 1024 * 1024
+    RUNNER_METRICS_FILE = "metrics.json"
+    # Scheduler backend memperbarui cache ukuran persistent (GitHub tree)
+    # dan ukuran repository (GitHub API) per pengguna paling sering tiap
+    # ini; kegagalan membaca mempertahankan nilai terakhir + timestamp lama.
+    STORAGE_CACHE_REFRESH_MINUTES = env_int("STORAGE_CACHE_REFRESH_MINUTES", 10)
+    STORAGE_CACHE_REFRESH_BATCH = env_int("STORAGE_CACHE_REFRESH_BATCH", 3)
+
+    # --- Backup persistent data ---------------------------------------------
+    # Backup adalah arsip zip seluruh persistent-data/ yang dibuat panel
+    # dan disimpan di folder backups/ pada repository milik pengguna.
+    BACKUP_DIR = "backups"
+    BACKUP_HARD_MAX_BYTES = 500 * 1024 * 1024
+    BACKUP_MAX_FILES = 2000
     DEFAULT_RDP_USER = "Kocheng"
     RDP_WORKFLOW_FILE = "kochengsdex-rdp.yml"
     RDP_WORKFLOW_NAME = "Kochengsdex RDP Session"

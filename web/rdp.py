@@ -139,6 +139,9 @@ _refresh_lock = threading.Lock()
 _repo_cache: dict[int, tuple[float, dict[str, Any]]] = {}
 _log_cache: dict[str, tuple[float, dict[str, Any]]] = {}
 _log_cache_lock = threading.Lock()
+# Terakhir kali metrics.json runner dibaca per pengguna (monotonic): throttle
+# pembacaan tambahan agar polling status tidak membebani GitHub API.
+_metrics_last_check: dict[int, float] = {}
 
 
 class ConfigError(RuntimeError):
@@ -587,6 +590,12 @@ def public_config(user_id: int) -> dict[str, Any]:
             "persistent_last_sync_at": None,
             "persistent_file_count": None,
             "persistent_size_bytes": None,
+            "persistent_size_checked_at": None,
+            "preferred_duration_minutes": default_duration_minutes(user_id),
+            "preferred_duration_label": duration_label(default_duration_minutes(user_id)),
+            "preferred_auto_run_enabled": False,
+            "repo_size_kb": None,
+            "repo_size_checked_at": None,
         }
     owner = row["repo_owner"]
     return {
@@ -609,6 +618,14 @@ def public_config(user_id: int) -> dict[str, Any]:
         "persistent_last_sync_at": _col(row, "persistent_last_sync_at"),
         "persistent_file_count": _col(row, "persistent_file_count"),
         "persistent_size_bytes": _col(row, "persistent_size_bytes"),
+        "persistent_size_checked_at": _col(row, "persistent_size_checked_at"),
+        "preferred_duration_minutes": int(_col(row, "preferred_duration_minutes") or default_duration_minutes(user_id)),
+        "preferred_duration_label": duration_label(
+            int(_col(row, "preferred_duration_minutes") or default_duration_minutes(user_id))
+        ),
+        "preferred_auto_run_enabled": bool(_col(row, "preferred_auto_run_enabled", 0)),
+        "repo_size_kb": _col(row, "repo_size_kb"),
+        "repo_size_checked_at": _col(row, "repo_size_checked_at"),
     }
 
 
@@ -634,6 +651,17 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
 
     raw_duration = data.get("duration_minutes", data.get("session_minutes"))
     if raw_duration is None or raw_duration == "":
+        # Tanpa pilihan eksplisit: preferensi tersimpan dari halaman RDP
+        # dipakai lebih dulu, lalu durasi konfigurasi lama (kompatibilitas).
+        preferred = _col(config, "preferred_duration_minutes")
+        if preferred and int(preferred) in allowed:
+            duration = int(preferred)
+            auto_run = _resolve_auto_run(data, config, duration)
+            return {
+                "duration_minutes": duration,
+                "auto_run_enabled": auto_run,
+                "persistent_enabled": _resolve_persistent(data, config),
+            }
         configured = int(_col(config, "session_minutes", 0) or 0)
         if not configured:
             raise ConfigError("Pilih durasi sesi terlebih dahulu.")
@@ -654,18 +682,73 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
             choices = ", ".join(duration_label(m) for m in allowed)
             raise ConfigError(f"Durasi sesi tidak valid. Pilihan yang tersedia: {choices}.")
 
-    auto_run_raw = data.get("auto_run_enabled", data.get("auto_run", False))
-    auto_run = _truthy(auto_run_raw) and duration == int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES))
-
-    if "persistent_enabled" in data or "persistent" in data:
-        persistent = _truthy(data.get("persistent_enabled", data.get("persistent")))
-    else:
-        persistent = bool(_col(config, "persistent_enabled", 0))
-
     return {
         "duration_minutes": duration,
-        "auto_run_enabled": auto_run,
-        "persistent_enabled": persistent,
+        "auto_run_enabled": _resolve_auto_run(data, config, duration),
+        "persistent_enabled": _resolve_persistent(data, config),
+    }
+
+
+def _resolve_auto_run(data: dict[str, Any], config, duration: int) -> bool:
+    """Auto-run eksplisit menang; bila tidak dikirim, preferensi tersimpan."""
+    if "auto_run_enabled" in data or "auto_run" in data:
+        raw = data.get("auto_run_enabled", data.get("auto_run", False))
+        wanted = _truthy(raw)
+    else:
+        wanted = bool(_col(config, "preferred_auto_run_enabled", 0))
+    return wanted and int(duration) == int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES))
+
+
+def _resolve_persistent(data: dict[str, Any], config) -> bool:
+    if "persistent_enabled" in data or "persistent" in data:
+        return _truthy(data.get("persistent_enabled", data.get("persistent")))
+    return bool(_col(config, "persistent_enabled", 0))
+
+
+def set_rdp_preferences(user_id: int, data: dict[str, Any] | None) -> dict[str, Any]:
+    """Simpan preferensi durasi/auto-run dari halaman RDP.
+
+    Durasi yang dikirim wajib preset; auto-run dipaksa mati selain 6 jam.
+    Preferensi inilah yang dipakai START berikutnya (termasuk dari halaman
+    Kontrol RDP yang tidak lagi memuat pemilih durasi).
+    """
+    data = data if isinstance(data, dict) else {}
+    config = get_config(user_id)
+    if config is None:
+        raise ConfigError("Konfigurasi RDP belum dibuat. Simpan konfigurasi terlebih dahulu di Settings.")
+    allowed = [int(m) for m in (_cfg("ALLOWED_SESSION_MINUTES", ALLOWED_SESSION_MINUTES) or ALLOWED_SESSION_MINUTES)]
+    duration = _col(config, "preferred_duration_minutes")
+    if not duration or int(duration) not in allowed:
+        duration = default_duration_minutes(user_id)
+    raw_duration = data.get("duration_minutes", data.get("session_minutes"))
+    if raw_duration is not None and raw_duration != "":
+        if isinstance(raw_duration, bool):
+            raise ConfigError("Durasi sesi tidak valid.")
+        try:
+            candidate = int(raw_duration)
+            if isinstance(raw_duration, float) and raw_duration != candidate:
+                raise ValueError("not integral")
+        except (TypeError, ValueError) as exc:
+            raise ConfigError("Durasi sesi harus berupa angka.") from exc
+        if candidate not in allowed:
+            choices = ", ".join(duration_label(m) for m in allowed)
+            raise ConfigError(f"Durasi sesi tidak valid. Pilihan yang tersedia: {choices}.")
+        duration = candidate
+    if "auto_run_enabled" in data or "auto_run" in data:
+        auto_run = _truthy(data.get("auto_run_enabled", data.get("auto_run", False)))
+    else:
+        auto_run = bool(_col(config, "preferred_auto_run_enabled", 0))
+    if int(duration) != int(_cfg("AUTO_RUN_SESSION_MINUTES", AUTO_RUN_DURATION_MINUTES)):
+        auto_run = False
+    db.execute(
+        "UPDATE rdp_configs SET preferred_duration_minutes = ?, preferred_auto_run_enabled = ? WHERE user_id = ?",
+        (int(duration), 1 if auto_run else 0, user_id),
+    )
+    security_audit(user_id, "rdp_preferences_saved", f"duration={int(duration)} auto_run={bool(auto_run)}")
+    return {
+        "duration_minutes": int(duration),
+        "duration_label": duration_label(int(duration)),
+        "auto_run_enabled": bool(auto_run),
     }
 
 
@@ -680,6 +763,7 @@ def persistent_payload(user_id: int) -> dict[str, Any]:
         "last_sync_at": None,
         "file_count": None,
         "size_bytes": None,
+        "size_checked_at": None,
         "size_truncated": False,
         "max_mb": int(_cfg("PERSISTENT_MAX_MB", 100) or 100),
         "directory": str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data"),
@@ -696,6 +780,7 @@ def persistent_payload(user_id: int) -> dict[str, Any]:
             "last_sync_at": _col(config, "persistent_last_sync_at"),
             "file_count": _col(config, "persistent_file_count"),
             "size_bytes": _col(config, "persistent_size_bytes"),
+            "size_checked_at": _col(config, "persistent_size_checked_at"),
         }
     )
     return base
@@ -755,7 +840,7 @@ def refresh_persistent_size(user_id: int) -> dict[str, Any]:
             continue
     db.execute(
         "UPDATE rdp_configs SET persistent_file_count = ?, persistent_size_bytes = ?, "
-        "persistent_updated_at = COALESCE(persistent_updated_at, ?) WHERE user_id = ?",
+        "persistent_size_checked_at = ? WHERE user_id = ?",
         (len(blobs), total, db.iso(), user_id),
     )
     payload = persistent_payload(user_id)
@@ -797,9 +882,9 @@ def reset_persistent_data(user_id: int) -> dict[str, Any]:
     now = db.iso()
     db.execute(
         "UPDATE rdp_configs SET persistent_storage_id = ?, persistent_file_count = 0, "
-        "persistent_size_bytes = 0, persistent_last_sync_at = NULL, persistent_updated_at = ? "
-        "WHERE user_id = ?",
-        (uuid.uuid4().hex, now, user_id),
+        "persistent_size_bytes = 0, persistent_last_sync_at = NULL, persistent_updated_at = ?, "
+        "persistent_size_checked_at = ? WHERE user_id = ?",
+        (uuid.uuid4().hex, now, now, user_id),
     )
     db.add_activity(user_id, f"Data RDP tersimpan direset ({deleted} file dihapus permanen).", "warning", "persistent")
     security_audit(user_id, "persistent_storage_reset", f"deleted_files={deleted}")
@@ -845,6 +930,195 @@ def set_auto_run(user_id: int, enabled: bool) -> dict[str, Any]:
     security_audit(user_id, "auto_run_toggled", f"enabled={bool(enabled)} session={row['id']}")
     fresh = latest_session_row(user_id)
     return public_session(fresh)
+
+
+def _percent(used: int | None, total: int | None) -> float | None:
+    if used is None or not total:
+        return None
+    return round(min(100.0, max(0.0, used * 100.0 / total)), 1)
+
+
+def resources_payload(user_id: int) -> dict[str, Any]:
+    """Ringkasan resource aktual untuk Dashboard.
+
+    Nilai terpakai hanya berasal dari snapshot runner terakhir
+    (metrics.json/connection.json yang ditulis setup.ps1 pada mesin RDP).
+    Bila belum ada sampel, usage = None (UI menampilkan "—", bukan angka
+    karangan) dan kapasitas memakai spesifikasi standar runner
+    windows-latest yang dilabeli apa adanya.
+    """
+    row = latest_session_row(user_id)
+    config = get_config(user_id)
+    std_cpu = int(_cfg("RUNNER_STANDARD_CPU_COUNT", 4) or 4)
+    std_ram = int(_cfg("RUNNER_STANDARD_RAM_BYTES", 16 * 1024**3) or 16 * 1024**3)
+    std_disk = int(_cfg("RUNNER_STANDARD_DISK_BYTES", 14 * 1024**3) or 14 * 1024**3)
+
+    cpu_load = _col(row, "runner_cpu_load_percent") if row else None
+    cpu_count = _col(row, "runner_cpu_count") if row else None
+    ram_total = _col(row, "runner_ram_total_bytes") if row else None
+    ram_free = _col(row, "runner_ram_free_bytes") if row else None
+    disk_total = _col(row, "runner_disk_total_bytes") if row else None
+    disk_free = _col(row, "runner_disk_free_bytes") if row else None
+    sampled_at = _col(row, "runner_metrics_at") if row else None
+    has_metrics = bool(sampled_at and (ram_total or disk_total or cpu_load is not None))
+
+    ram_used = (int(ram_total) - int(ram_free)) if ram_total and ram_free is not None else None
+    disk_used = (int(disk_total) - int(disk_free)) if disk_total and disk_free is not None else None
+
+    persistent = persistent_payload(user_id)
+    max_bytes = int(persistent["max_mb"]) * 1024 * 1024
+    persistent_used = persistent["size_bytes"]
+
+    active = bool(row and _session_is_active(row))
+    return {
+        "sampled_at": sampled_at if has_metrics else None,
+        "source": "runner" if has_metrics else "standard",
+        "cpu": {
+            "load_percent": round(float(cpu_load), 1) if cpu_load is not None else None,
+            "count": int(cpu_count) if cpu_count else std_cpu,
+            "capacity_label": f"{int(cpu_count) if cpu_count else std_cpu} core (runner windows-latest)",
+        },
+        "ram": {
+            "total_bytes": int(ram_total) if ram_total else std_ram,
+            "free_bytes": int(ram_free) if ram_free is not None else None,
+            "used_bytes": ram_used,
+            "used_percent": _percent(ram_used, int(ram_total) if ram_total else std_ram)
+            if ram_used is not None
+            else None,
+        },
+        "disk": {
+            "total_bytes": int(disk_total) if disk_total else std_disk,
+            "free_bytes": int(disk_free) if disk_free is not None else None,
+            "used_bytes": disk_used,
+            "used_percent": _percent(disk_used, int(disk_total) if disk_total else std_disk)
+            if disk_used is not None
+            else None,
+        },
+        "persistent": {
+            **persistent,
+            "capacity_bytes": max_bytes,
+            "used_percent": _percent(persistent_used, max_bytes) if persistent_used is not None else None,
+        },
+        "repository": {
+            "size_kb": _col(config, "repo_size_kb") if config else None,
+            "size_checked_at": _col(config, "repo_size_checked_at") if config else None,
+            "full_name": f"{config['repo_owner']}/{config['repo_name']}" if config else None,
+        },
+        "session": {
+            "active": active,
+            "status_label": _status_label(row, active) if row else "Belum ada sesi",
+            "ip": row["ip"] if row else None,
+            "hostname": row["hostname"] if row else None,
+            "username": row["rdp_username"] if row else None,
+            "started_at": row["started_at"] if row else None,
+            "expires_at": row["expires_at"] if row else None,
+            "remaining_seconds": _remaining_seconds(row["expires_at"]) if row and active else 0,
+            "connection_ready": bool(row and row["connection_ready"]),
+        },
+    }
+
+
+def refresh_storage_caches(limit: int | None = None) -> int:
+    """Perbarui cache ukuran storage dari GitHub (dipanggil scheduler).
+
+    Membaca kondisi aktual: ukuran persistent dari git tree repository dan
+    ukuran repository dari GitHub API. Kegagalan per pengguna hanya dicatat;
+    nilai cache lama (beserta timestamp pemeriksaannya) dipertahankan apa
+    adanya, tidak diganti angka palsu. Dibatasi per panggilan agar kuota API
+    terjaga, dan hanya untuk pengguna yang cache-nya sudah melewati umur.
+    """
+    try:
+        from flask import current_app as _app
+
+        interval_min = int(_app.config.get("STORAGE_CACHE_REFRESH_MINUTES", 10) or 10)
+        batch = int(_app.config.get("STORAGE_CACHE_REFRESH_BATCH", 3) or 3)
+    except Exception:  # pragma: no cover
+        interval_min, batch = 10, 3
+    if limit is not None:
+        batch = int(limit)
+    cutoff = db.iso(db.utcnow() - timedelta(minutes=max(1, interval_min)))
+    rows = db.query_all(
+        "SELECT user_id, repo_owner, repo_name, persistent_size_checked_at, repo_size_checked_at "
+        "FROM rdp_configs WHERE persistent_size_checked_at IS NULL OR persistent_size_checked_at <= ? "
+        "OR repo_size_checked_at IS NULL OR repo_size_checked_at <= ? ORDER BY user_id LIMIT ?",
+        (cutoff, cutoff, max(1, batch) * 3),
+    )
+    refreshed = 0
+    for row in rows:
+        if refreshed >= batch:
+            break
+        user_id = int(row["user_id"])
+        did = False
+        p_checked = _col(row, "persistent_size_checked_at")
+        if not p_checked or p_checked <= cutoff:
+            try:
+                refresh_persistent_size(user_id)
+                did = True
+            except Exception:
+                current_app.logger.warning("Refresh ukuran persistent gagal user=%s", user_id)
+        r_checked = _col(row, "repo_size_checked_at")
+        if not r_checked or r_checked <= cutoff:
+            try:
+                client = client_for_user(user_id)
+                repo = client.get_repository(f"{row['repo_owner']}/{row['repo_name']}")
+                size_kb = repo.get("size")
+                db.execute(
+                    "UPDATE rdp_configs SET repo_size_kb = ?, repo_size_checked_at = ? WHERE user_id = ?",
+                    (int(size_kb) if size_kb is not None else None, db.iso(), user_id),
+                )
+                did = True
+            except GitHubError as exc:
+                if exc.status == 404:
+                    db.execute(
+                        "UPDATE rdp_configs SET repo_size_kb = NULL, repo_size_checked_at = ? WHERE user_id = ?",
+                        (db.iso(), user_id),
+                    )
+                    did = True
+                else:
+                    current_app.logger.warning("Refresh ukuran repository gagal user=%s", user_id)
+            except Exception:
+                current_app.logger.warning("Refresh ukuran repository gagal user=%s", user_id)
+        if did:
+            refreshed += 1
+    return refreshed
+
+
+def activity_items(
+    user_id: int,
+    limit: int = 50,
+    level: str | None = None,
+    source: str | None = None,
+    query: str | None = None,
+) -> list[dict[str, Any]]:
+    """Activity log milik SATU pengguna dengan filter opsional (terbaru dulu)."""
+    clauses = ["user_id = ?"]
+    params: list[Any] = [user_id]
+    if level in {"info", "success", "warning", "error"}:
+        clauses.append("level = ?")
+        params.append(level)
+    if source:
+        clauses.append("source = ?")
+        params.append(source[:80])
+    if query:
+        escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+        clauses.append("message LIKE ? ESCAPE '\\'")
+        params.append(f"%{escaped[:120]}%")
+    limit = max(1, min(int(limit or 50), 200))
+    rows = db.query_all(
+        "SELECT id, level, source, message, created_at FROM activity_logs WHERE "
+        + " AND ".join(clauses)
+        + " ORDER BY id DESC LIMIT ?",
+        (*params, limit),
+    )
+    return [dict(row) for row in rows]
+
+
+def activity_sources(user_id: int) -> list[str]:
+    rows = db.query_all(
+        "SELECT DISTINCT source FROM activity_logs WHERE user_id = ? ORDER BY source",
+        (user_id,),
+    )
+    return [str(row["source"]) for row in rows]
 
 
 # ---------------------------------------------------------------------------
@@ -1603,6 +1877,53 @@ def latest_session_row(user_id: int):
     )
 
 
+def _metrics_from_source(source: dict[str, Any], row) -> dict[str, Any] | None:
+    """Validasi snapshot metrik runner; None bila tidak ada metrik usable."""
+    if not isinstance(source, dict):
+        return None
+
+    def _num(key):
+        value = source.get(key)
+        try:
+            return float(value) if value is not None else None
+        except (TypeError, ValueError):
+            return None
+
+    def _int(key):
+        value = _num(key)
+        return int(value) if value is not None and value >= 0 else None
+
+    cpu_load = _num("cpu_load_percent")
+    if cpu_load is not None:
+        cpu_load = min(100.0, max(0.0, cpu_load))
+    values = {
+        "cpu_load_percent": cpu_load if cpu_load is not None else _col(row, "runner_cpu_load_percent"),
+        "cpu_count": _int("cpu_count") or _col(row, "runner_cpu_count"),
+        "ram_total_bytes": _int("ram_total_bytes") or _col(row, "runner_ram_total_bytes"),
+        "ram_free_bytes": _int("ram_free_bytes")
+        if _int("ram_free_bytes") is not None
+        else _col(row, "runner_ram_free_bytes"),
+        "disk_total_bytes": _int("disk_total_bytes") or _col(row, "runner_disk_total_bytes"),
+        "disk_free_bytes": _int("disk_free_bytes")
+        if _int("disk_free_bytes") is not None
+        else _col(row, "runner_disk_free_bytes"),
+    }
+    if not any(values.values()):
+        return None
+    sampled = db.parse_iso(str(source.get("metrics_at") or "")) or db.utcnow()
+    values["metrics_at"] = db.iso(sampled)
+    return values
+
+
+def _metrics_due(user_id: int) -> bool:
+    now = time.monotonic()
+    last = _metrics_last_check.get(user_id)
+    if last is not None and now - last < 55:
+        return False
+    _metrics_last_check[user_id] = now
+    return True
+
+
 def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
     if row["status"] == EXPIRED_STATUS:
         # Status terminal lokal: scheduler backend sudah menyatakan sesi
@@ -1628,6 +1949,7 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
     connection_error = None
     baselined = int(_col(row, "expiry_baselined", 0) or 0)
     persistent_stats: dict[str, Any] | None = None
+    metrics_update: dict[str, Any] | None = None
     # connection.json hanya perlu diambil sampai sesi dinyatakan siap;
     # setelah itu salinan di DB yang dipakai agar refresh status ringan.
     if status in {"in_progress", "completed"} and not connection_ready:
@@ -1667,6 +1989,7 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
                             expires_at = connection.get("expires_at") or expires_at
                     else:
                         expires_at = connection.get("expires_at") or expires_at
+                    metrics_update = _metrics_from_source(connection, row) or metrics_update
                     if _col(row, "persistent_enabled", 0) and connection.get("persistent_restored_files") is not None:
                         persistent_stats = {
                             "file_count": connection.get("persistent_restored_files"),
@@ -1677,6 +2000,18 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             connection_error = "connection.json tidak dapat dibaca."
         except GitHubError:
             connection_error = None
+
+    # Snapshot resource berkala dari runner (metrics.json, throttle ~55 dtk
+    # per pengguna): hanya untuk run yang sedang berjalan dan sudah ready.
+    if metrics_update is None and status == "in_progress" and connection_ready and _metrics_due(int(row["user_id"])):
+        try:
+            raw_metrics = client.get_file_text(full_name, str(_cfg("RUNNER_METRICS_FILE", "metrics.json")))
+            if raw_metrics:
+                parsed_metrics = json.loads(raw_metrics)
+                if str(parsed_metrics.get("run_id") or "") == str(row["run_id"]):
+                    metrics_update = _metrics_from_source(parsed_metrics, row) or metrics_update
+        except (json.JSONDecodeError, ValueError, TypeError, GitHubError):
+            pass
 
     if status == "queued":
         phase = "workflow_queued"
@@ -1691,7 +2026,10 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
     db.execute(
         "UPDATE rdp_sessions SET status = ?, conclusion = ?, phase = ?, connection_ready = ?, "
         "ip = ?, hostname = ?, port = ?, rdp_username = ?, started_at = ?, expires_at = ?, "
-        "finished_at = ?, error = ?, last_checked_at = ?, expiry_baselined = ? WHERE id = ?",
+        "finished_at = ?, error = ?, last_checked_at = ?, expiry_baselined = ?, "
+        "runner_cpu_load_percent = ?, runner_cpu_count = ?, runner_ram_total_bytes = ?, "
+        "runner_ram_free_bytes = ?, runner_disk_total_bytes = ?, runner_disk_free_bytes = ?, "
+        "runner_metrics_at = ? WHERE id = ?",
         (
             status,
             conclusion,
@@ -1707,6 +2045,13 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             connection_error,
             db.iso(),
             baselined,
+            metrics_update["cpu_load_percent"] if metrics_update else _col(row, "runner_cpu_load_percent"),
+            metrics_update["cpu_count"] if metrics_update else _col(row, "runner_cpu_count"),
+            metrics_update["ram_total_bytes"] if metrics_update else _col(row, "runner_ram_total_bytes"),
+            metrics_update["ram_free_bytes"] if metrics_update else _col(row, "runner_ram_free_bytes"),
+            metrics_update["disk_total_bytes"] if metrics_update else _col(row, "runner_disk_total_bytes"),
+            metrics_update["disk_free_bytes"] if metrics_update else _col(row, "runner_disk_free_bytes"),
+            metrics_update["metrics_at"] if metrics_update else _col(row, "runner_metrics_at"),
             row["id"],
         ),
     )
@@ -1788,15 +2133,10 @@ def status_payload(user) -> dict[str, Any]:
         session_row = latest_session_row(user_id)
     session = public_session(session_row)
     phases = build_phases(session_row, config)
-    activity = [
-        dict(row)
-        for row in db.query_all(
-            "SELECT id, level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT 12",
-            (user_id,),
-        )
-    ]
+    activity = activity_items(user_id, limit=12)
     return {
         "ok": True,
+        "resources": resources_payload(user_id),
         "user": {
             "login": user["login"],
             "name": user["name"],

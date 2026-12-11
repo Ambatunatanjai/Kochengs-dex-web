@@ -30,7 +30,9 @@ def _logged_in_ready(app, client, fake_github):
 def test_app_js_is_loaded_once_and_before_page_scripts(app, client, fake_github):
     _logged_in_ready(app, client, fake_github)
     cases = {
-        "/dashboard": "js/dashboard.js",
+        "/dashboard": "js/summary.js",
+        "/control": "js/dashboard.js",
+        "/rdp": "js/rdp.js",
         "/monitor": "js/monitor.js",
         "/repository": "js/repository.js",
         "/settings": "js/settings.js",

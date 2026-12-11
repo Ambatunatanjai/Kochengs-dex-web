@@ -1,0 +1,180 @@
+{% extends "base.html" %}
+{% block title %}RDP{% endblock %}
+{% block body_class %}app-page{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endblock %}
+
+{% block content %}
+<div class="page-head" data-dashboard
+     data-configured="{{ 'true' if config.configured else 'false' }}"
+     data-ready="{{ 'true' if config.ready_to_start else 'false' }}">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> RDP</span>
+    <h1>Pengaturan sesi RDP</h1>
+    <p class="page-sub">Informasi koneksi yang sedang dipakai, masa aktif sesi, auto-run, dan penyimpanan data. Tombol Start/Stop/Restart ada di halaman <a href="{{ url_for('dashboard.control_page') }}">Kontrol RDP</a>.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-status-pill data-tone="idle">
+      <span class="status-dot"></span>
+      <span data-status-label>{{ session.status_label if session else 'Belum ada sesi' }}</span>
+    </span>
+    <span class="last-updated" data-last-updated>Belum diperbarui</span>
+  </div>
+</div>
+
+<section class="dashboard-grid">
+  <article class="card" id="session-settings">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Session Duration</span>
+        <h2>Masa aktif &amp; auto-run</h2>
+      </div>
+      <span class="badge" data-tone="idle" data-active-duration-badge>{{ session.duration_label if session and session.duration_minutes else 'Belum berjalan' }}</span>
+    </div>
+    <form method="post" action="{{ url_for('dashboard.rdp_preferences_native') }}" data-prefs-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="field">
+        <span class="field-label">Masa aktif sesi (berlaku pada START berikutnya)</span>
+        <span class="duration-select-row">
+          <select name="duration_minutes" data-duration-select aria-describedby="duration-selected-hint">
+            {% for duration in durations %}
+            <option value="{{ duration.minutes }}" {% if duration.minutes == config.preferred_duration_minutes %}selected{% endif %}>{{ duration.label }}</option>
+            {% endfor %}
+          </select>
+          <strong class="duration-selected-badge" id="duration-selected-hint" data-duration-selected>Terpilih: {{ config.preferred_duration_label }}</strong>
+        </span>
+        <span class="field-help">Dihitung dari waktu server sejak RDP dijalankan dan tersimpan di backend; sesi berhenti otomatis saat habis, termasuk setelah halaman dimuat ulang.</span>
+      </label>
+      <label class="checkbox-field run-auto-run">
+        <input type="checkbox" name="auto_run_enabled" value="1" data-auto-run-toggle {% if config.preferred_auto_run_enabled %}checked{% endif %}>
+        <span>
+          <strong>Auto-run setelah 6 jam</strong>
+          <span data-auto-run-status>Auto-run Disabled — hanya tersedia untuk durasi 6 jam.</span>
+        </span>
+      </label>
+      <p class="inline-hint">Bila aktif pada durasi 6 jam, backend menjalankan RDP kembali otomatis setelah masa aktif berakhir (bekerja juga saat browser ditutup), setelah sesi sebelumnya terkonfirmasi berhenti di GitHub.</p>
+      <div class="form-row">
+        <button class="btn btn-primary" type="submit" data-prefs-save>Simpan pengaturan sesi</button>
+        <span class="save-status" data-prefs-status aria-live="polite"></span>
+      </div>
+      <p class="inline-hint">Sesi yang sedang berjalan tidak berubah; durasi dan auto-run di atas dipakai pada START berikutnya. Sesi berjalan saat ini: <strong data-session-duration>{{ session.duration_label if session and session.duration_minutes else '—' }}</strong> · sisa waktu <strong class="session-countdown" data-session-countdown>—</strong></p>
+    </form>
+  </article>
+
+  <article class="card connection-card" data-connection-card>
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Connection Information</span>
+        <h2>Detail koneksi RDP</h2>
+      </div>
+      <span class="badge" data-connection-badge data-tone="{{ 'ok' if session and session.connection_ready and session.active else 'idle' }}">{{ 'Aktif' if session and session.connection_ready and session.active else 'Tidak aktif' if session and session.connection_ready else 'Menunggu' }}</span>
+    </div>
+
+    <div class="empty-state" data-connection-empty{% if session and session.connection_ready %} hidden{% endif %}>
+      <div class="empty-icon" aria-hidden="true">
+        <svg viewBox="0 0 24 24" width="24" height="24" fill="none"><rect x="3" y="4" width="18" height="13" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M8 21h8M12 17v4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+      </div>
+      <p>Informasi koneksi muncul setelah workflow menyatakan RDP siap.</p>
+    </div>
+
+    <div data-connection-body{% if not (session and session.connection_ready) %} hidden{% endif %}>
+      <div class="connection-hero">
+        <span>Tailscale IP</span>
+        <strong data-conn-ip>{{ (session.ip or '—') if session else '—' }}</strong>
+        <button class="icon-btn" type="button" data-copy-field="ip" aria-label="Salin IP">
+          <svg viewBox="0 0 24 24" width="16" height="16" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg>
+        </button>
+      </div>
+
+      <dl class="connection-grid">
+        <div><dt>Hostname</dt><dd data-conn-hostname>{{ (session.hostname or '—') if session else '—' }}</dd></div>
+        <div><dt>Port</dt><dd><span data-conn-port>{{ session.port if session and session.port else 3389 }}</span></dd></div>
+        <div><dt>Username</dt><dd class="with-action"><span data-conn-username>{{ (session.rdp_username or '—') if session else '—' }}</span><button class="icon-btn" type="button" data-copy-field="username" aria-label="Salin username"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
+        <div><dt>Password</dt><dd class="with-action"><span data-conn-password class="mono">{{ connection_password or '••••••••••' }}</span><button class="icon-btn" type="button" data-reveal-password aria-label="Tampilkan password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><path d="M2 12s3.5-6 10-6 10 6 10 6-3.5 6-10 6S2 12 2 12Z" stroke="currentColor" stroke-width="1.7"/><circle cx="12" cy="12" r="2.5" stroke="currentColor" stroke-width="1.7"/></svg></button><button class="icon-btn" type="button" data-copy-field="password" aria-label="Salin password"><svg viewBox="0 0 24 24" width="15" height="15" fill="none"><rect x="9" y="9" width="11" height="11" rx="2" stroke="currentColor" stroke-width="1.7"/><path d="M15 9V6a2 2 0 0 0-2-2H6a2 2 0 0 0-2 2v7a2 2 0 0 0 2 2h3" stroke="currentColor" stroke-width="1.7"/></svg></button></dd></div>
+        <div><dt>Mulai</dt><dd data-conn-started>{{ session.started_at|human_dt if session and session.started_at else '—' }}</dd></div>
+        <div><dt>Kedaluwarsa</dt><dd data-conn-expires>{{ session.expires_at|human_dt if session and session.expires_at else '—' }}</dd></div>
+        <div class="span-2"><dt>Sisa waktu</dt><dd data-conn-remaining>—</dd></div>
+      </dl>
+
+      <div class="connection-actions">
+        <button class="btn btn-primary" type="button" data-copy-all>Salin semua informasi</button>
+        <button class="btn btn-ghost" type="button" data-open-guide>Panduan koneksi</button>
+      </div>
+      <p class="inline-hint" data-password-hint>Password hanya ditampilkan kepada pemilik sesi yang terautentikasi.</p>
+    </div>
+  </article>
+
+  <article class="card persistent-card" id="persistent-data">
+    <div class="card-head">
+      <div>
+        <span class="card-kicker">Simpan Data RDP</span>
+        <h2>Penyimpanan data persisten</h2>
+      </div>
+      <span class="badge" data-persistent-badge data-tone="{{ 'ok' if persistent.enabled else 'idle' }}">{{ 'Aktif' if persistent.enabled else 'Nonaktif' }}</span>
+    </div>
+    <p class="control-note">
+      Data kerja RDP (folder <span class="mono">C:\KochengsdexData</span>, Desktop, dan Documents) disimpan di
+      <span class="mono">persistent-data/</span> pada repository GitHub pribadi Anda sendiri —
+      di-restore sebelum sesi siap dipakai dan di-snapshot berkala selama sesi berjalan. Karena melekat pada
+      repository dan akun Anda, data tetap tersedia meskipun alamat IP sesi baru berbeda.
+      <span>Batas {{ persistent.max_mb }} MB;</span> arsip backup dikelola di halaman <a href="{{ url_for('dashboard.backup_page') }}">Backup</a>.
+    </p>
+    <form method="post" action="{{ url_for('dashboard.dashboard_persistent_native') }}" data-persistent-form>
+      <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+      <label class="checkbox-field">
+        <input type="checkbox" name="persistent_enabled" value="1" data-persistent-toggle {% if persistent.enabled %}checked{% endif %}>
+        <span>
+          <strong>Aktifkan penyimpanan data</strong>
+          <span>Data disimpan di repository Anda dan dipakai kembali pada sesi berikutnya.</span>
+        </span>
+      </label>
+      <p class="alert alert-warning" data-persistent-note{% if persistent.enabled %} hidden{% endif %}>
+        Penyimpanan sedang nonaktif: data lama tidak dipakai pada sesi berikutnya, tetapi tidak dihapus.
+        Aktifkan kembali kapan saja untuk memakainya lagi.
+      </p>
+      <div class="persistent-meta">
+        <div><span>ID penyimpanan</span><strong class="mono" data-persistent-storage-id>{{ persistent.storage_id|truncate(12, true, '…') if persistent.storage_id else 'Belum dibuat' }}</strong></div>
+        <div><span>Data tersimpan</span><strong data-persistent-size>{{ persistent.file_count if persistent.file_count is not none else '—' }} file{% if persistent.size_bytes is not none %} · {{ (persistent.size_bytes / 1048576)|round(2) }} MB{% endif %}</strong></div>
+        <div><span>Terakhir diperbarui</span><strong data-persistent-sync>{{ persistent.last_sync_at|human_dt if persistent.last_sync_at else '—' }}</strong></div>
+        <div><span>Ukuran diperiksa</span><strong data-persistent-checked>{{ persistent.size_checked_at|human_dt if persistent.size_checked_at else '—' }}</strong></div>
+      </div>
+      <div class="form-row persistent-actions">
+        <button class="btn btn-primary" type="submit" data-persistent-save>Simpan pengaturan penyimpanan</button>
+        <button class="btn btn-ghost" type="button" data-persistent-refresh>Perbarui ukuran dari repository</button>
+        <span class="inline-hint" data-persistent-apply-note></span>
+      </div>
+    </form>
+    <div class="persistent-reset">
+      <h3>Reset data tersimpan</h3>
+      <p class="control-note">Menghapus <strong>seluruh</strong> data di <span class="mono">persistent-data/</span> milik Anda secara permanen dari repository. Tindakan ini tidak dapat dibatalkan dan tidak memengaruhi data pengguna lain.</p>
+      <form method="post" action="{{ url_for('dashboard.dashboard_persistent_reset_native') }}" data-persistent-reset-form>
+        <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+        <label class="checkbox-field inline">
+          <input type="checkbox" name="confirm" value="1" data-reset-confirm>
+          <span>Saya memahami seluruh data RDP tersimpan akan dihapus secara permanen</span>
+        </label>
+        <button class="btn btn-danger" type="submit" data-persistent-reset disabled>Reset Data RDP</button>
+      </form>
+    </div>
+  </article>
+</section>
+
+<dialog class="guide-modal" data-guide-dialog>
+  <form method="dialog" class="guide-inner">
+    <div class="guide-head">
+      <span class="card-kicker">Panduan</span>
+      <h2>Menghubungkan ke RDP</h2>
+      <button class="icon-btn" value="close" type="submit" aria-label="Tutup">✕</button>
+    </div>
+    <ol class="guide-steps">
+      <li><strong>Pasang Tailscale</strong><span>Gunakan akun tailnet yang sama dengan auth key yang Anda simpan.</span></li>
+      <li><strong>Pastikan perangkat terhubung</strong><span>Jalankan <code>tailscale status</code> dan cari hostname sesi.</span></li>
+      <li><strong>Buka RDP client</strong><span>Windows: <code>mstsc /v:IP:PORT</code>. macOS: Microsoft Remote Desktop.</span></li>
+      <li><strong>Masuk</strong><span>Gunakan username dan password pada kartu koneksi. Jangan bagikan password.</span></li>
+      <li><strong>Akhiri sesi</strong><span>Tekan STOP RDP di halaman Kontrol RDP. Runner akan berhenti dan kredensial tidak lagi berlaku.</span></li>
+    </ol>
+    <p class="inline-hint">RDP tidak diekspos ke internet publik; koneksi hanya lewat tailnet.</p>
+  </form>
+</dialog>
+
+<script src="{{ url_for('static', filename='js/rdp.js', v=asset_version) }}" defer></script>
+{% endblock %}

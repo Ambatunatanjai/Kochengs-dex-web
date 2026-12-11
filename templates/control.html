@@ -1,0 +1,102 @@
+{% extends "base.html" %}
+{% block title %}Kontrol RDP{% endblock %}
+{% block body_class %}app-page{% endblock %}
+{% block head %}<noscript><meta http-equiv="refresh" content="10"></noscript>{% endblock %}
+
+{% block content %}
+<div class="page-head" data-dashboard
+     data-configured="{{ 'true' if config.configured else 'false' }}"
+     data-ready="{{ 'true' if config.ready_to_start else 'false' }}"
+     data-repo-full="{{ config.repo_full_name or '' }}"
+     data-repo-url="{{ config.repo_url or '' }}"
+     data-actions-url="{{ 'https://github.com/' ~ config.repo_full_name ~ '/actions' if config.repo_full_name else '' }}">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Kontrol RDP</span>
+    <h1>Kontrol sesi RDP</h1>
+    <p class="page-sub">Start, Stop, dan Restart sesi Windows RDP Anda. Setiap tindakan meminta konfirmasi dan hanya satu sesi yang dapat berjalan pada satu waktu.</p>
+  </div>
+  <div class="page-actions">
+    <span class="status-pill" data-status-pill data-tone="idle">
+      <span class="status-dot"></span>
+      <span data-status-label>{{ session.status_label if session else 'Belum ada sesi' }}</span>
+    </span>
+    <span class="last-updated" data-last-updated>Belum diperbarui</span>
+    <button class="icon-btn" type="button" data-refresh-status title="Perbarui sekarang" aria-label="Perbarui status sekarang">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+    </button>
+    <a class="btn btn-ghost" href="{{ url_for('dashboard.monitor') }}">Live monitor</a>
+  </div>
+</div>
+
+<section class="card control-card" id="rdp">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Status Proses</span>
+      <h2 data-status-heading>{{ session.status_label if session else 'Siap memulai sesi baru' }}</h2>
+    </div>
+    <span class="status-badge" data-status-badge data-tone="idle">{{ (session.status if session else 'idle')|upper }}</span>
+  </div>
+
+  <p class="control-note" data-status-note>
+    {% if session and session.progress_note %}{{ session.progress_note }}
+    {% elif session and session.error %}{{ session.error }}
+    {% else %}Tekan START RDP untuk membuat repository privat, mengunggah proyek Kochengsdex, dan menjalankan workflow.{% endif %}
+  </p>
+
+  <div class="control-meta">
+    <div>
+      <span>Durasi dipakai</span>
+      <strong data-run-duration>{{ session.duration_label if session and session.duration_minutes else run_duration_label }}{% if not (session and session.duration_minutes) and run_auto_run_enabled %} + auto-run{% endif %}</strong>
+    </div>
+    <div>
+      <span>Sisa waktu sesi</span>
+      <strong class="session-countdown" data-session-countdown>—</strong>
+    </div>
+    <div>
+      <span>Workflow</span>
+      <strong>Kochengsdex RDP Session</strong>
+    </div>
+    <div>
+      <span>Runner</span>
+      <strong>GitHub-hosted · Windows</strong>
+    </div>
+  </div>
+
+  <div class="phase-list" data-phase-list>
+    {% for phase in phases %}
+    <div class="phase-item" data-phase-key="{{ phase.key }}" data-state="{{ phase.state }}">
+      <span class="phase-marker" aria-hidden="true"></span>
+      <span class="phase-label">{{ phase.label }}</span>
+      <span class="phase-state">
+        {% if phase.state == 'done' %}Selesai
+        {% elif phase.state == 'active' %}Berjalan
+        {% elif phase.state == 'error' %}Gagal
+        {% else %}Menunggu{% endif %}
+      </span>
+    </div>
+    {% endfor %}
+  </div>
+
+  <form method="post" action="{{ url_for('dashboard.dashboard_start') }}" data-action-form="start" class="launch-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
+    <p class="inline-hint run-summary" data-run-summary>
+      START memakai pengaturan dari halaman <a href="{{ url_for('dashboard.rdp_page') }}">RDP</a>:
+      durasi <strong data-run-duration-summary>{{ run_duration_label }}</strong>{% if run_auto_run_enabled %} dengan auto-run 6 jam{% endif %}.
+    </p>
+    <div class="control-actions">
+      <button class="btn btn-primary btn-lg" type="submit" formaction="{{ url_for('dashboard.dashboard_start') }}" data-action="start">
+        <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>
+        START RDP
+      </button>
+      <button class="btn btn-ghost" type="submit" formaction="{{ url_for('dashboard.dashboard_stop') }}" data-action="stop">STOP RDP</button>
+      <button class="btn btn-ghost" type="submit" formaction="{{ url_for('dashboard.dashboard_restart') }}" data-action="restart">RESTART</button>
+      <a class="btn btn-link" data-workflow-link href="{{ session.workflow_url if session and session.workflow_url else (config.repo_url ~ '/actions') if config.repo_url else '#' }}" target="_blank" rel="noopener noreferrer" {% if not session or not session.workflow_url %}hidden{% endif %}>
+        Lihat workflow
+      </a>
+    </div>
+  </form>
+  <p class="inline-hint" data-action-hint>START memerlukan konfigurasi yang valid. STOP menunggu konfirmasi GitHub sebelum dinyatakan berhenti. Mengubah durasi/auto-run dilakukan di halaman RDP.</p>
+</section>
+
+<script src="{{ url_for('static', filename='js/dashboard.js', v=asset_version) }}" defer></script>
+{% endblock %}

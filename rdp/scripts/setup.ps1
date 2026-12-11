@@ -126,6 +126,62 @@ function Sync-PersistentData {
   }
 }
 
+function Get-RunnerMetrics {
+  $cpuLoad = $null
+  try {
+    $processor = Get-CimInstance Win32_Processor -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($processor -and $null -ne $processor.LoadPercentage) { $cpuLoad = [int]$processor.LoadPercentage }
+  } catch { }
+  $ramTotal = [long]0
+  $ramFree = [long]0
+  try {
+    $os = Get-CimInstance Win32_OperatingSystem -ErrorAction SilentlyContinue
+    if ($os) {
+      $ramTotal = [long]$os.TotalVisibleMemorySize * 1024
+      $ramFree = [long]$os.FreePhysicalMemory * 1024
+    }
+  } catch { }
+  $diskTotal = [long]0
+  $diskFree = [long]0
+  try {
+    $disk = Get-CimInstance Win32_LogicalDisk -Filter "DeviceID='C:'" -ErrorAction SilentlyContinue
+    if ($disk) {
+      $diskTotal = [long]$disk.Size
+      $diskFree = [long]$disk.FreeSpace
+    }
+  } catch { }
+  $cpuCount = 0
+  [void][int]::TryParse($env:NUMBER_OF_PROCESSORS, [ref]$cpuCount)
+  return @{
+    cpu_load_percent   = $cpuLoad
+    cpu_count          = $cpuCount
+    ram_total_bytes    = $ramTotal
+    ram_free_bytes     = $ramFree
+    disk_total_bytes   = $diskTotal
+    disk_free_bytes    = $diskFree
+    metrics_at         = (Get-Date).ToUniversalTime().ToString("o")
+    run_id             = $env:GITHUB_RUN_ID
+  }
+}
+
+function Update-RunnerMetrics {
+  try {
+    $metrics = Get-RunnerMetrics
+    $metricsJson = $metrics | ConvertTo-Json
+    [System.IO.File]::WriteAllText(
+      (Join-Path $RepoRoot "metrics.json"),
+      $metricsJson,
+      (New-Object System.Text.UTF8Encoding($false))
+    )
+    Set-Location $RepoRoot
+    git add metrics.json
+    Push-RepoChanges "${BrandName}: runner metrics" | Out-Null
+    Write-Ok "runner metrics published"
+  } catch {
+    Write-Skip "runner metrics could not be published: $($_.Exception.Message)"
+  }
+}
+
 function Restore-PersistentData {
   $script:PersistentRestoredFiles = 0
   $script:PersistentRestoredBytes = [long]0
@@ -580,6 +636,7 @@ $expires = $started.AddMinutes($minutes)
 # ---------------------------------------------------------------------------
 Write-Step "Publishing connection details"
 
+$runnerMetrics = Get-RunnerMetrics
 $connection = @{
   ready      = $true
   brand      = $BrandName
@@ -593,6 +650,9 @@ $connection = @{
   persistent_enabled         = [bool]$PersistentEnabled
   persistent_restored_files  = [int]$script:PersistentRestoredFiles
   persistent_restored_bytes  = [long]$script:PersistentRestoredBytes
+}
+foreach ($metricKey in $runnerMetrics.Keys) {
+  $connection[$metricKey] = $runnerMetrics[$metricKey]
 }
 $connectionJson = $connection | ConvertTo-Json
 [System.IO.File]::WriteAllText(
@@ -663,6 +723,7 @@ Write-Step "Desktop is live for $minutes minutes"
 # membatasi kehilangan bila sesi dihentikan mendadak (STOP/cancel oleh
 # GitHub dapat memotong snapshot akhir).
 Sync-PersistentData
+Update-RunnerMetrics
 $lastPersistentSync = Get-Date
 while ($true) {
   $remaining = $expires - (Get-Date).ToUniversalTime()
@@ -670,12 +731,14 @@ while ($true) {
   $left = [int][Math]::Ceiling($remaining.TotalMinutes)
   Write-Host "[Kochengsdex] session alive, $left minute(s) left"
   Start-Sleep -Seconds ([Math]::Min(60, [int][Math]::Max(1, $remaining.TotalSeconds)))
-  if ($PersistentEnabled -and ((Get-Date) - $lastPersistentSync).TotalMinutes -ge $PersistentSyncMin) {
+  if (((Get-Date) - $lastPersistentSync).TotalMinutes -ge $PersistentSyncMin) {
     Sync-PersistentData
+    Update-RunnerMetrics
     $lastPersistentSync = Get-Date
   }
 }
 # Snapshot akhir sebelum runner dimatikan (hanya tercapai bila loop habis
 # secara wajar; cancel mendadak oleh GitHub tidak menjamin langkah ini).
 Sync-PersistentData
+Update-RunnerMetrics
 Write-Step "Session finished. The Kochengsdex desktop is shutting down."

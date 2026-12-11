@@ -351,12 +351,25 @@ def test_dashboard_renders_duration_autorun_and_persistent_controls(app, client,
     _user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)
 
-    body = client.get("/dashboard").get_data(as_text=True)
+    body = client.get("/rdp").get_data(as_text=True)
     for label in ("10 menit", "20 menit", "1 jam", "6 jam"):
         assert label in body
-    assert "data-duration-option" in body
+    # Pilihan durasi kini satu dropdown ringkas, bukan banyak tombol.
+    assert 'name="duration_minutes"' in body
+    assert "<select" in body
+    assert "data-duration-option" not in body
     assert "data-auto-run-toggle" in body
     assert "data-session-countdown" in body
     assert "Simpan Data RDP" in body
     assert "data-persistent-toggle" in body
     assert "Reset Data RDP" in body
+
+    control = client.get("/control").get_data(as_text=True)
+    assert 'data-action="start"' in control
+    assert 'data-action="stop"' in control
+    assert 'data-action="restart"' in control
+
+    summary = client.get("/dashboard").get_data(as_text=True)
+    assert "data-res-ram-percent" in summary
+    assert "data-res-disk-percent" in summary
+    assert "data-action-form" not in summary  # Dashboard tidak lagi memuat tombol kontrol

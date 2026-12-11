@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Activity Log{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head">
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Activity Log</span>
+    <h1>Aktivitas Anda</h1>
+    <p class="page-sub">Peristiwa sesi RDP, auto-run, backup, perubahan pengaturan, dan kegagalan — dari yang terbaru. Hanya aktivitas akun Anda.</p>
+  </div>
+  <div class="page-actions">
+    <span class="last-updated" data-activity-updated></span>
+    <button class="icon-btn" type="button" data-activity-refresh title="Perbarui sekarang" aria-label="Perbarui aktivitas sekarang">
+      <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 12a8 8 0 1 1-2.34-5.66M20 4v4h-4"/></svg>
+    </button>
+  </div>
+</div>
+
+<form class="card activity-filters" method="get" action="{{ url_for('dashboard.activity_page') }}" data-activity-filter>
+  <div class="form-grid activity-filter-grid">
+    <label class="field">
+      <span class="field-label">Tingkat</span>
+      <select name="level">
+        <option value="" {% if not selected_level %}selected{% endif %}>Semua tingkat</option>
+        {% for level in ['info', 'success', 'warning', 'error'] %}
+        <option value="{{ level }}" {% if selected_level == level %}selected{% endif %}>{{ level|capitalize }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">Sumber</span>
+      <select name="source">
+        <option value="" {% if not selected_source %}selected{% endif %}>Semua sumber</option>
+        {% for source in sources %}
+        <option value="{{ source }}" {% if selected_source == source %}selected{% endif %}>{{ source }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label class="field">
+      <span class="field-label">Cari pesan</span>
+      <input type="search" name="q" value="{{ query }}" placeholder="mis. auto-run, backup, kedaluwarsa…" spellcheck="false">
+    </label>
+  </div>
+  <div class="form-row">
+    <button class="btn btn-primary" type="submit">Terapkan filter</button>
+    <a class="btn btn-ghost" href="{{ url_for('dashboard.activity_page') }}">Reset filter</a>
+  </div>
+</form>
+
+<section class="card">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Timeline</span>
+      <h2>Aktivitas terbaru</h2>
+    </div>
+    <span class="badge" data-tone="idle">{{ items|length }} ditampilkan</span>
+  </div>
+  <ul class="timeline" data-activity-list>
+    {% for item in items %}
+    <li class="timeline-item" data-level="{{ item.level }}">
+      <span class="timeline-dot"></span>
+      <div>
+        <p>{{ item.message }}</p>
+        <small>{{ item.created_at|human_dt }} · {{ item.source }} · {{ item.level }}</small>
+      </div>
+    </li>
+    {% else %}
+    <li class="timeline-empty">Belum ada aktivitas yang cocok dengan filter. Mulai atau hentikan sesi RDP dari halaman Kontrol untuk melihat aktivitas di sini.</li>
+    {% endfor %}
+  </ul>
+</section>
+
+<script src="{{ url_for('static', filename='js/activity.js', v=asset_version) }}" defer></script>
+{% endblock %}

@@ -17,6 +17,7 @@ from flask import (
     url_for,
 )
 
+from . import backup as backup_service
 from . import db, rdp, security
 from .crypto import EncryptionError, decrypt_text
 from .extensions import limiter
@@ -88,33 +89,118 @@ def index():
 @bp.get("/dashboard")
 @security.login_required
 def dashboard():
+    """Dashboard = ringkasan kondisi RDP & pemakaian resource saja.
+
+    Pengaturan sesi ada di halaman RDP, tombol kontrol di Kontrol RDP,
+    aktivitas di Activity Log, dan backup di halaman Backup.
+    """
     status = rdp.status_payload(g.user)
-    try:
-        logs_payload = rdp.get_logs(g.user)
-    except Exception:
-        current_app.logger.exception("Gagal memuat log workflow untuk dashboard")
-        logs_payload = {"available": False, "lines": [], "message": "Log workflow tidak dapat dimuat saat ini."}
-    try:
-        # Password hanya terisi bila sesi benar-benar aktif (logika reveal
-        # yang sama dengan endpoint API); selain itu None -> ditampilkan
-        # sebagai titik-titik di template.
-        connection_password = rdp.connection_payload(g.user, reveal=True).get("password")
-    except Exception:
-        current_app.logger.exception("Gagal memuat password sesi untuk dashboard")
-        connection_password = None
     return render_template(
         "dashboard.html",
         status=status,
         config=status["config"],
         session=status["session"],
-        phases=status["phases"],
-        activity=status["activity"],
-        durations=rdp.allowed_durations_payload(),
-        selected_duration_minutes=rdp.default_duration_minutes(g.user["id"]),
+        resources=status.get("resources") or rdp.resources_payload(g.user["id"]),
         persistent=status.get("persistent") or rdp.persistent_payload(g.user["id"]),
-        logs=logs_payload,
-        connection_password=connection_password,
         active_page="dashboard",
+    )
+
+
+@bp.get("/rdp")
+@security.login_required
+def rdp_page():
+    """Halaman RDP: informasi sesi terpakai + pengaturan sesi & storage."""
+    user_id = g.user["id"]
+    status = rdp.status_payload(g.user)
+    try:
+        connection_password = rdp.connection_payload(g.user, reveal=True).get("password")
+    except Exception:
+        current_app.logger.exception("Gagal memuat password sesi untuk halaman RDP")
+        connection_password = None
+    return render_template(
+        "rdp.html",
+        status=status,
+        config=status["config"],
+        session=status["session"],
+        durations=rdp.allowed_durations_payload(),
+        persistent=status.get("persistent") or rdp.persistent_payload(user_id),
+        connection_password=connection_password,
+        active_page="rdp",
+    )
+
+
+@bp.get("/control")
+@security.login_required
+def control_page():
+    """Halaman Kontrol RDP: Start/Stop/Restart + status proses saja."""
+    status = rdp.status_payload(g.user)
+    config = status["config"]
+    session = status["session"]
+    # Ringkasan pilihan yang akan dipakai START berikut (preferensi halaman RDP).
+    if session and session.get("duration_minutes"):
+        run_duration_label = session.get("duration_label") or rdp.duration_label(session["duration_minutes"])
+        run_auto = bool(session.get("auto_run_enabled"))
+    else:
+        run_duration_label = config.get("preferred_duration_label") or rdp.duration_label(
+            config.get("preferred_duration_minutes")
+        )
+        run_auto = bool(
+            config.get("preferred_auto_run_enabled")
+            and config.get("preferred_duration_minutes") == int(current_app.config.get("AUTO_RUN_SESSION_MINUTES", 360))
+        )
+    return render_template(
+        "control.html",
+        status=status,
+        config=config,
+        session=session,
+        phases=status["phases"],
+        run_duration_label=run_duration_label,
+        run_auto_run_enabled=run_auto,
+        active_page="control",
+    )
+
+
+@bp.get("/activity")
+@security.login_required
+def activity_page():
+    """Halaman Activity Log milik pengguna ini, terbaru dulu, bisa difilter."""
+    user_id = g.user["id"]
+    level = (request.args.get("level") or "").strip() or None
+    source = (request.args.get("source") or "").strip() or None
+    query = (request.args.get("q") or "").strip() or None
+    items = rdp.activity_items(user_id, limit=100, level=level, source=source, query=query)
+    return render_template(
+        "activity.html",
+        items=items,
+        sources=rdp.activity_sources(user_id),
+        selected_level=level or "",
+        selected_source=source or "",
+        query=query or "",
+        active_page="activity",
+    )
+
+
+@bp.get("/backup")
+@security.login_required
+def backup_page():
+    """Halaman Backup: daftar arsip backup persistent-data di repository."""
+    error = None
+    listing: dict[str, Any] = {"backups": [], "total_backups": 0, "total_bytes": 0, "session_active": False}
+    try:
+        listing = backup_service.list_backups(g.user["id"])
+    except (rdp.ConfigError, GitHubError) as exc:
+        error = str(exc)
+    except Exception:
+        current_app.logger.exception("Gagal memuat daftar backup")
+        error = "Daftar backup tidak dapat dimuat saat ini. Silakan coba lagi."
+    return render_template(
+        "backup.html",
+        backups=listing.get("backups", []),
+        total_backups=listing.get("total_backups", 0),
+        total_bytes=listing.get("total_bytes", 0),
+        session_active=bool(listing.get("session_active")),
+        backup_error=error,
+        active_page="backup",
     )
 
 
@@ -352,6 +438,75 @@ def dashboard_persistent_reset_native():
     return redirect(url_for("dashboard.dashboard", _anchor="persistent-data"))
 
 
+@bp.post("/rdp/preferences")
+@security.login_required
+@limiter.limit("20 per minute")
+def rdp_preferences_native():
+    """Simpan preferensi durasi/auto-run dari halaman RDP (jalur native)."""
+    try:
+        prefs = rdp.set_rdp_preferences(
+            g.user["id"],
+            {
+                "duration_minutes": request.form.get("duration_minutes", ""),
+                "auto_run_enabled": request.form.get("auto_run_enabled", ""),
+            },
+        )
+        security.audit("rdp_preferences_saved", f"duration={prefs['duration_minutes']}")
+        flash(
+            f"Pengaturan sesi disimpan: durasi {prefs['duration_label']}"
+            + (" dengan auto-run aktif." if prefs["auto_run_enabled"] else "."),
+            "success",
+        )
+    except rdp.ConfigError as exc:
+        flash(str(exc), "error")
+    return redirect(url_for("dashboard.rdp_page", _anchor="session-settings"))
+
+
+def _native_backup_action(action: str):
+    try:
+        if action == "create":
+            result = backup_service.create_backup(g.user["id"])
+            flash(f"Backup berhasil dibuat: {result['name']} ({result['file_count']} file).", "success")
+        elif action == "restore":
+            result = backup_service.restore_backup(g.user["id"], request.form.get("name", ""))
+            flash(
+                f"Backup {result['name']} dipulihkan ke persistent-data/ ({result['restored_files']} file).",
+                "success",
+            )
+        else:
+            result = backup_service.delete_backup(g.user["id"], request.form.get("name", ""))
+            flash(f"Backup {result['name']} berhasil dihapus permanen.", "success")
+    except (rdp.ConfigError, rdp.ActiveSessionError) as exc:
+        flash(str(exc), "error")
+    except GitHubError as exc:
+        flash(f"Tindakan backup gagal: {exc}", "error")
+    except EncryptionError:
+        current_app.logger.exception("Aksi backup native gagal (enkripsi)")
+        flash("Kredensial tidak dapat dibuka. Simpan ulang konfigurasi di Settings.", "error")
+    return redirect(url_for("dashboard.backup_page"))
+
+
+@bp.post("/backup/create")
+@security.login_required
+@limiter.limit("5 per minute")
+def backup_create_native():
+    return _native_backup_action("create")
+
+
+@bp.post("/backup/restore")
+@security.login_required
+@limiter.limit("5 per minute")
+def backup_restore_native():
+    return _native_backup_action("restore")
+
+
+@bp.post("/backup/delete")
+@security.login_required
+@limiter.limit("5 per minute")
+def backup_delete_native():
+    return _native_backup_action("delete")
+
+
 @bp.get("/monitor")
 @security.login_required
 def monitor():
@@ -444,11 +599,14 @@ def api_sessions():
 @limiter.limit("120 per minute")
 @api_errors
 def api_activity():
-    rows = db.query_all(
-        "SELECT id, level, source, message, created_at FROM activity_logs WHERE user_id = ? ORDER BY id DESC LIMIT ?",
-        (g.user["id"], _int_arg("limit", 30, 1, 200)),
+    items = rdp.activity_items(
+        g.user["id"],
+        limit=_int_arg("limit", 30, 1, 200),
+        level=(request.args.get("level") or "").strip() or None,
+        source=(request.args.get("source") or "").strip() or None,
+        query=(request.args.get("q") or "").strip() or None,
     )
-    return jsonify({"ok": True, "activity": [dict(row) for row in rows]})
+    return jsonify({"ok": True, "activity": items})
 
 
 # ---------------------------------------------------------------------------
@@ -737,6 +895,64 @@ def reset_persistent():
             "message": f"Data RDP tersimpan berhasil direset ({result['deleted_files']} file dihapus permanen).",
         }
     )
+
+
+@bp.post("/api/rdp/preferences")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def save_rdp_preferences():
+    prefs = rdp.set_rdp_preferences(g.user["id"], _payload())
+    security.audit("rdp_preferences_saved", f"duration={prefs['duration_minutes']}")
+    return jsonify(
+        {
+            "ok": True,
+            "preferences": prefs,
+            "message": (
+                f"Pengaturan sesi disimpan: durasi {prefs['duration_label']}"
+                + (" dengan auto-run aktif." if prefs["auto_run_enabled"] else ". Berlaku pada START berikutnya.")
+            ),
+        }
+    )
+
+
+@bp.get("/api/backups")
+@security.login_required
+@limiter.limit("30 per minute")
+@api_errors
+def api_backups():
+    return jsonify({"ok": True, **backup_service.list_backups(g.user["id"])})
+
+
+@bp.post("/api/backups/create")
+@security.login_required
+@limiter.limit("5 per minute")
+@api_errors
+def api_backup_create():
+    result = backup_service.create_backup(g.user["id"])
+    return jsonify(
+        {"ok": True, **result, "message": f"Backup berhasil dibuat: {result['name']} ({result['file_count']} file)."}
+    )
+
+
+@bp.post("/api/backups/restore")
+@security.login_required
+@limiter.limit("5 per minute")
+@api_errors
+def api_backup_restore():
+    result = backup_service.restore_backup(g.user["id"], (_payload().get("name") or ""))
+    return jsonify(
+        {"ok": True, **result, "message": f"Backup {result['name']} dipulihkan ({result['restored_files']} file)."}
+    )
+
+
+@bp.post("/api/backups/delete")
+@security.login_required
+@limiter.limit("5 per minute")
+@api_errors
+def api_backup_delete():
+    result = backup_service.delete_backup(g.user["id"], (_payload().get("name") or ""))
+    return jsonify({"ok": True, **result, "message": f"Backup {result['name']} berhasil dihapus permanen."})
 
 
 @bp.post("/api/repository/sync")

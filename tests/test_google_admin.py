@@ -543,4 +543,5 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
             "0001_initial",
             "0002_google_admin",
             "0003_rdp_duration_autorun_persistent",
+            "0004_rdp_preferences_metrics_storage",
         ]

@@ -187,6 +187,18 @@ class FakeGitHub:
         self.deleted_files.append((full_name, path))
         self.files.get(full_name, {}).pop(path, None)
 
+    def get_file_bytes(self, full_name: str, path: str, ref: str | None = None):
+        content = self.files.get(full_name, {}).get(path)
+        return bytes(content) if content is not None else None
+
+    def list_commits_for_path(self, full_name: str, path: str, per_page: int = 1):
+        return [
+            {
+                "sha": "deadbeef",
+                "commit": {"committer": {"date": now_iso()}, "author": {"date": now_iso()}},
+            }
+        ]
+
     def download_run_logs(self, full_name: str, run_id: int):
         if self.log_text is None:
             raise GitHubError("Log workflow belum tersedia. Coba lagi saat proses berjalan.", status=404)
@@ -216,6 +228,13 @@ class FakeGitHub:
             "started_at": now_iso(),
             "expires_at": (datetime.now(timezone.utc) + timedelta(minutes=45)).isoformat(timespec="seconds"),
             "run_id": str(run["id"]),
+            "cpu_load_percent": 25,
+            "cpu_count": 4,
+            "ram_total_bytes": 16 * 1024**3,
+            "ram_free_bytes": 8 * 1024**3,
+            "disk_total_bytes": 14 * 1024**3,
+            "disk_free_bytes": 7 * 1024**3,
+            "metrics_at": now_iso(),
         }
         self.files[full_name]["connection.json"] = json.dumps(payload).encode()
         return run
@@ -228,10 +247,12 @@ def reset_runtime_state():
     rdp_module._active_workers.clear()
     rdp_module._repo_cache.clear()
     rdp_module._log_cache.clear()
+    rdp_module._metrics_last_check.clear()
     yield
     rdp_module._active_workers.clear()
     rdp_module._repo_cache.clear()
     rdp_module._log_cache.clear()
+    rdp_module._metrics_last_check.clear()
 
 
 @pytest.fixture

@@ -199,6 +199,16 @@
         : "Durasi dihitung dari waktu server sejak RDP dijalankan, tersimpan di backend, dan sesi berhenti otomatis saat habis — termasuk setelah halaman dimuat ulang.";
     }
     syncDurationChrome();
+    // Halaman Kontrol: ringkasan durasi yang akan dipakai (sesi berjalan
+    // bila ada, selain itu preferensi dari halaman RDP).
+    const runDurationText =
+      current?.duration_label ||
+      config.preferred_duration_label ||
+      (config.preferred_duration_minutes ? durationLabel(config.preferred_duration_minutes) : null);
+    if (runDurationText) {
+      setText("[data-run-duration]", runDurationText + (!active && config.preferred_auto_run_enabled ? " + auto-run" : ""));
+      setText("[data-run-duration-summary]", current?.duration_label || config.preferred_duration_label || runDurationText);
+    }
     if (el.persistentApplyNote) {
       el.persistentApplyNote.textContent = active
         ? "Perubahan penyimpanan berlaku pada sesi berikutnya (sesi berjalan tidak berubah)."
@@ -365,8 +375,11 @@
           : "START membuat repository privat (jika belum ada), mengatur secrets, lalu menjalankan workflow.";
     }
 
-    if (current && current.connection_ready) {
+    if (current && current.connection_ready && el.connBody) {
       loadConnection();
+    } else if (current && current.connection_ready && !el.connBody) {
+      // Halaman Kontrol tidak menampilkan kartu koneksi; tidak perlu memuat
+      // detail koneksi/password di sini.
     } else {
       state.connection = null;
       state.password = null;
@@ -701,14 +714,17 @@
       auto_run_enabled: Boolean(selectedDuration() === AUTO_RUN_MINUTES && el.autoRunToggle?.checked),
       persistent_enabled: Boolean(el.persistentToggle?.checked),
     };
+    const hasRunControls = el.durationOptions.length > 0;
     const runSummary =
       action === "stop"
         ? ""
-        : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
-          (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
-          (runSelection.persistent_enabled
-            ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
-            : " Penyimpanan data RDP nonaktif: data tersimpan tidak dipakai sesi ini.");
+        : !hasRunControls
+          ? " Durasi dan auto-run mengikuti pengaturan tersimpan di halaman RDP."
+          : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
+            (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
+            (runSelection.persistent_enabled
+              ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
+              : " Penyimpanan data RDP nonaktif: data tersimpan tidak dipakai sesi ini.");
     try {
       const confirmed = await confirmAction({
         title:
@@ -724,9 +740,12 @@
       });
       if (!confirmed) return;
 
+      // Halaman Kontrol tidak memuat pemilih durasi: body kosong membuat
+      // backend memakai preferensi tersimpan dari halaman RDP.
+      const hasRunControls = el.durationOptions.length > 0;
       const data = await api(`/api/${action}`, {
         method: "POST",
-        body: action === "stop" ? {} : runSelection,
+        body: action === "stop" || !hasRunControls ? {} : runSelection,
       });
       toast(data.message || "Permintaan dikirim.", action === "stop" && !data.confirmed ? "info" : "success");
       if (action === "stop" && data.confirmed) await loadConnectionAfterStop();
@@ -832,7 +851,7 @@
 
   function scheduleLogs(hasSession) {
     if (state.logTimer) window.clearTimeout(state.logTimer);
-    if (!hasSession) return;
+    if (!hasSession || !el.logOutput) return;
     const delay = isActive() ? 5000 : 15000;
     state.logTimer = window.setTimeout(async () => {
       if (!document.hidden) {

@@ -39,35 +39,35 @@
       <nav class="sidebar-nav" aria-label="Menu">
         <a href="{{ url_for('dashboard.dashboard') }}" class="nav-item {{ 'is-active' if active_page == 'dashboard' }}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
-          <span>Overview</span>
+          <span>Dashboard</span>
         </a>
-        <a href="{{ url_for('dashboard.dashboard') }}#rdp" class="nav-item">
+        <a href="{{ url_for('dashboard.rdp_page') }}" class="nav-item {{ 'is-active' if active_page == 'rdp' }}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
-          <span>My RDP</span>
+          <span>RDP</span>
         </a>
-        <a href="{{ url_for('dashboard.repository_page') }}" class="nav-item {{ 'is-active' if active_page == 'repository' }}">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
-          <span>Repository</span>
+        <a href="{{ url_for('dashboard.control_page') }}" class="nav-item {{ 'is-active' if active_page == 'control' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v3"/><path d="M18.4 5.6 16.3 7.7"/><path d="M21 12h-3"/><path d="M18.4 18.4l-2.1-2.1"/><path d="M12 21v-3"/><path d="M7.7 16.3l-2.1 2.1"/><path d="M6 12H3"/><path d="M7.7 7.7 5.6 5.6"/><circle cx="12" cy="12" r="3.2"/></svg>
+          <span>Kontrol RDP</span>
+        </a>
+        <a href="{{ url_for('dashboard.activity_page') }}" class="nav-item {{ 'is-active' if active_page == 'activity' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
+          <span>Activity Log</span>
+        </a>
+        <a href="{{ url_for('dashboard.backup_page') }}" class="nav-item {{ 'is-active' if active_page == 'backup' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+          <span>Backup</span>
         </a>
         <a href="{{ url_for('dashboard.monitor') }}" class="nav-item {{ 'is-active' if active_page == 'monitor' }}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h4l2.5-6 4 12L16 12h5"/></svg>
           <span>Live Monitor</span>
         </a>
-        <a href="{{ url_for('dashboard.settings') }}#github" class="nav-item">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="7" cy="17" r="2.2"/></svg>
-          <span>Configuration</span>
-        </a>
-        <a href="{{ url_for('dashboard.repository_page') }}#activity" class="nav-item">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
-          <span>Activity Logs</span>
-        </a>
-        <a href="{{ url_for('dashboard.settings') }}#account" class="nav-item">
-          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="8" r="3.6"/><path d="M5 20c1.4-3.4 4-5 7-5s5.6 1.6 7 5"/></svg>
-          <span>Profile</span>
+        <a href="{{ url_for('dashboard.repository_page') }}" class="nav-item {{ 'is-active' if active_page == 'repository' }}">
+          <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"/></svg>
+          <span>Repository</span>
         </a>
         <a href="{{ url_for('dashboard.settings') }}" class="nav-item {{ 'is-active' if active_page == 'settings' }}">
           <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.4 5.4l1.8 1.8M16.8 16.8l1.8 1.8M18.6 5.4l-1.8 1.8M7.2 16.8l-1.8 1.8"/></svg>
-          <span>Settings</span>
+          <span>Pengaturan</span>
         </a>
         {% if current_role in ['admin', 'superadmin'] %}
         <a href="{{ url_for('admin.dashboard') }}" class="nav-item {{ 'is-active' if active_page == 'admin' }}">
@@ -185,17 +185,21 @@
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/></svg>
         <span>Dashboard</span>
       </a>
-      <a href="{{ url_for('dashboard.dashboard') }}#rdp">
+      <a href="{{ url_for('dashboard.rdp_page') }}" class="{{ 'is-active' if active_page == 'rdp' }}">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><rect x="3" y="4" width="18" height="12" rx="2"/><path d="M8 20h8M12 16v4"/></svg>
         <span>RDP</span>
       </a>
+      <a href="{{ url_for('dashboard.control_page') }}" class="{{ 'is-active' if active_page == 'control' }}">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="3.2"/><path d="M12 3v3M12 18v3M3 12h3M18 12h3"/></svg>
+        <span>Kontrol</span>
+      </a>
+      <a href="{{ url_for('dashboard.backup_page') }}" class="{{ 'is-active' if active_page == 'backup' }}">
+        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3v10"/><path d="m8 9 4 4 4-4"/><path d="M4 17v2a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-2"/></svg>
+        <span>Backup</span>
+      </a>
       <a href="{{ url_for('dashboard.settings') }}" class="{{ 'is-active' if active_page == 'settings' }}">
         <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M4 7h9M17 7h3M4 17h3M11 17h9"/><circle cx="15" cy="7" r="2.2"/><circle cx="7" cy="17" r="2.2"/></svg>
-        <span>Settings</span>
-      </a>
-      <a href="{{ url_for('dashboard.repository_page') }}#activity">
-        <svg viewBox="0 0 24 24" width="20" height="20" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" aria-hidden="true"><path d="M8 6h13M8 12h13M8 18h13M3.5 6h.01M3.5 12h.01M3.5 18h.01"/></svg>
-        <span>Activity</span>
+        <span>Pengaturan</span>
       </a>
     </nav>
   </div>
