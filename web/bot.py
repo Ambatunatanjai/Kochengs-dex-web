@@ -229,9 +229,16 @@ def _maybe_migrate_legacy(user_id: int) -> None:
             pass
 
 
-def _ensure_local_project(user_id: int) -> None:
+def _ensure_local_project(user_id: int, migrate: bool = False) -> None:
+    """Siapkan direktori project lokal.
+
+    Migrasi legacy dari GitHub HANYA dari jalur browser (daftar file),
+    tidak pernah dari jalur agent — unduhan GitHub yang lambat tidak
+    boleh menahan manifest/transfer saat Deploy/Start.
+    """
     _project_root(user_id).mkdir(parents=True, exist_ok=True)
-    _maybe_migrate_legacy(user_id)
+    if migrate:
+        _maybe_migrate_legacy(user_id)
 
 
 def _children(user_id: int, logical: str) -> list[dict[str, Any]]:
@@ -453,6 +460,24 @@ def api_bot_command():
                 "message": f"Perintah {ctype} sudah dalam antrean.",
             }
         )
+    # Start/Restart adalah satu keluarga persiapan: jangan antrekan
+    # keduanya bersamaan (agent menjalankannya sekuensial dan akan
+    # mengeksekusi proses ganda yang tidak diinginkan).
+    if ctype in {"start", "restart"}:
+        sibling = db.query_one(
+            "SELECT * FROM bot_commands WHERE session_id = ? AND type IN ('start', 'restart') "
+            "AND status IN ('pending', 'delivered') ORDER BY id DESC LIMIT 1",
+            (int(session["id"]),),
+        )
+        if sibling is not None:
+            return jsonify(
+                {
+                    "ok": True,
+                    "command_id": int(sibling["id"]),
+                    "command": dict(sibling),
+                    "message": f"Perintah {sibling['type']} sedang diproses; permintaan {ctype} tidak dibuat duplikat.",
+                }
+            )
     if ctype in {"start", "restart"}:
         _ensure_bot_config(user_id)
         status = "starting" if ctype == "start" else "restarting"
@@ -504,6 +529,7 @@ def api_bot_logs():
 @api_errors
 def api_bot_files():
     logical = normalize_logical_path(request.args.get("path", ""))
+    _ensure_local_project(int(g.user["id"]), migrate=True)
     return jsonify({"ok": True, "path": logical, "items": _children(int(g.user["id"]), logical)})
 
 
@@ -882,6 +908,57 @@ def agent_project_manifest():
             "quota_bytes": _quota_bytes(),
         }
     )
+
+
+@bp.get("/api/agent3/project/archive")
+@limiter.limit("30 per minute")
+def agent_project_archive():
+    """Seluruh project sebagai satu ZIP (satu request, bukan per file)."""
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    user_id = int(row["user_id"])
+    _ensure_local_project(user_id)
+    import os
+    import tempfile
+
+    root = _project_root(user_id)
+    files = _iter_project_files(user_id)
+    total = sum(f.stat().st_size for f in files)
+    if total > _quota_bytes():
+        return jsonify({"ok": False, "error": "Ukuran project melebihi kuota."}), 413
+    tmp = tempfile.NamedTemporaryFile(dir=_user_root(user_id), suffix=".zip", delete=False)
+    tmp_path = tmp.name
+    tmp.close()
+    try:
+        with zipfile.ZipFile(tmp_path, "w", compression=zipfile.ZIP_DEFLATED) as archive:
+            for file_path in files:
+                archive.write(file_path, str(file_path.relative_to(root)).replace("\\", "/"))
+    except Exception:
+        os.unlink(tmp_path)
+        raise
+    response = send_file(
+        tmp_path,
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name="bot-project.zip",
+        conditional=True,
+    )
+
+    def _cleanup(_resp=None):
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+        return _resp
+
+    from flask import after_this_request
+
+    @after_this_request
+    def _cleanup_hook(resp):
+        return _cleanup(resp)
+
+    return response
 
 
 @bp.get("/api/agent3/project/file")

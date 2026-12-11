@@ -1120,7 +1120,9 @@ while ($true) {
     try { Start-FrpcTunnel } catch { Write-Host "    FRPC restart failed; panel endpoint verification will fail closed" }
   }
   if ($script:BotAgentProcess -and $script:BotAgentProcess.HasExited) {
-    Write-Host "[Kochengsdex] Kocheng Runner exited; restarting it"
+    $agentExitCode = $null
+    try { $agentExitCode = $script:BotAgentProcess.ExitCode } catch { }
+    Write-Host "[Kochengsdex] Kocheng Runner exited (exit code $agentExitCode); restarting it"
     Start-KochRunner
   }
   $changed = $PersistentEnabled -and ((Get-PersistentFingerprint) -ne $script:PersistentFingerprint)
