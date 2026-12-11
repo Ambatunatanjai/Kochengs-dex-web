@@ -200,10 +200,13 @@
         method: "POST",
         body: {
           enabled: Boolean(form.querySelector("[data-backup-auto-toggle]")?.checked),
+          auto_restore_enabled: Boolean(form.querySelector("[data-backup-auto-restore-toggle]")?.checked),
           interval_minutes: custom
             ? "custom"
             : Number(form.querySelector("[data-backup-auto-interval]")?.value),
-          custom_minutes: form.querySelector("[data-backup-custom-minutes]")?.value || "",
+          // Hanya kirim custom saat mode custom dipilih; preset tidak
+          // boleh tertimpa sisa nilai custom lama.
+          custom_minutes: custom ? form.querySelector("[data-backup-custom-minutes]")?.value || "" : "",
         },
       });
       const active = form.querySelector("[data-backup-active-interval]");

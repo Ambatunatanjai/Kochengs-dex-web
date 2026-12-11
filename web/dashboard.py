@@ -509,6 +509,8 @@ def backup_preferences_native():
             g.user["id"],
             {
                 "enabled": request.form.get("backup_auto_enabled", ""),
+                # Checkbox: field hanya ada bila tercentang (form native).
+                "auto_restore_enabled": request.form.get("backup_auto_restore_enabled", ""),
                 "interval_minutes": request.form.get("backup_auto_interval_minutes", ""),
                 "custom_minutes": request.form.get("backup_auto_custom_minutes", ""),
             },

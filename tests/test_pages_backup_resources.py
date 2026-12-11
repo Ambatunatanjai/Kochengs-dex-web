@@ -259,7 +259,7 @@ def test_outdated_template_is_reuploaded_on_start(app, client, fake_github):
     files = fake_github.files[FULL_NAME]
     assert "Downloads" in files["scripts/setup.ps1"].decode()
     marker = _json.loads(files[".kochengsdex.json"])
-    assert marker["template_version"] == 4
+    assert marker["template_version"] == 5
     assert files["connection.json"] == b"sentinel-connection"
     assert files["persistent-data/downloads/test-persistent.txt"] == b"isi-file"
 
@@ -320,6 +320,70 @@ def test_backup_auto_preferences_and_scheduler_creation(app, client, fake_github
         assert row["backup_auto_last_at"]
 
 
+def test_backup_interval_presets_with_empty_custom_minutes(app, client, fake_github):
+    """Regresi bug interval: payload UI selalu menyertakan custom_minutes
+    (kosong saat preset dipilih) — preset tidak boleh tertimpa nilai itu."""
+    from web import backup as backup_service
+
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+
+    for preset in backup_service.AUTO_INTERVAL_PRESETS_MINUTES:
+        saved = client.post(
+            "/api/backups/preferences",
+            json={"enabled": True, "interval_minutes": preset, "custom_minutes": ""},
+            headers={"X-CSRF-Token": csrf},
+        )
+        assert saved.status_code == 200, (preset, saved.get_json())
+        prefs = saved.get_json()["preferences"]
+        assert prefs["interval_minutes"] == preset
+        assert prefs["is_custom"] is False
+        with app.app_context():
+            row = db.query_one("SELECT backup_auto_interval_minutes FROM rdp_configs WHERE user_id = ?", (user_id,))
+            assert row["backup_auto_interval_minutes"] == preset
+
+    # Nilai custom lama yang tertinggal tidak boleh menimpa preset baru.
+    stale = client.post(
+        "/api/backups/preferences",
+        json={"enabled": True, "interval_minutes": 10, "custom_minutes": "777"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert stale.get_json()["preferences"]["interval_minutes"] == 10
+
+    custom = client.post(
+        "/api/backups/preferences",
+        json={"enabled": True, "interval_minutes": "custom", "custom_minutes": "45"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert custom.status_code == 200, custom.get_json()
+    assert custom.get_json()["preferences"]["interval_minutes"] == 45
+    assert custom.get_json()["preferences"]["is_custom"] is True
+
+
+def test_auto_restore_preference_reaches_runner_secret(app, client, fake_github):
+    user_id, csrf = login_client(app, client)
+    save_config(client, rdp_password=PASSWORD)
+
+    saved = client.post(
+        "/api/backups/preferences",
+        json={"enabled": True, "interval_minutes": 30, "custom_minutes": "", "auto_restore_enabled": False},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["preferences"]["auto_restore_enabled"] is False
+
+    session = start_plain(client, csrf, duration_minutes=60, persistent_enabled=True)
+    assert session["persistent_enabled"] is True
+    secrets = fake_github.secrets[FULL_NAME]
+    assert secrets["PERSISTENT_ENABLED"] == "1"
+    assert secrets["PERSISTENT_RESTORE_ENABLED"] == "0"
+
+    # Tanpa preferensi eksplisit, restore kembali mengikuti simpanan (off).
+    with app.app_context():
+        row = db.query_one("SELECT backup_auto_restore_enabled FROM rdp_sessions WHERE id = ?", (session["id"],))
+        assert row["backup_auto_restore_enabled"] == 0
+
+
 def test_backup_page_shows_summary_and_auto_settings(app, client, fake_github):
     _user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
@@ -333,4 +397,5 @@ def test_backup_page_shows_summary_and_auto_settings(app, client, fake_github):
     assert "Jumlah Backup" in body
     assert "backup-20260101-010203.zip" in body
     assert "Backup Otomatis" in body
+    assert "data-backup-auto-restore-toggle" in body
     assert "Buat Backup" in body

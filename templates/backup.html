@@ -90,6 +90,16 @@
         <span class="field-help">1–10080 menit (maksimal 7 hari).</span>
       </label>
     </div>
+      <label class="checkbox-field">
+        <input type="checkbox" name="backup_auto_restore_enabled" value="1" data-backup-auto-restore-toggle {% if backup_prefs.auto_restore_enabled %}checked{% endif %}>
+        <span><strong>Auto Restore saat RDP baru berjalan</strong><span>Backup terakhir dipulihkan otomatis ke folder Windows yang sama (Downloads, Desktop, Documents, Pictures, Videos, Music) sebelum RDP siap. Bila nonaktif, data tetap disimpan tetapi tidak dipulihkan otomatis.</span></span>
+      </label>
+      <p class="inline-hint" data-backup-last-restore>
+        {% if backup_prefs.last_restore_at %}Restore otomatis terakhir: <strong>{{ backup_prefs.last_restore_status or 'success' }}</strong> pada {{ backup_prefs.last_restore_at|human_dt }}.{% else %}Belum ada restore otomatis yang tercatat dari sesi runner.{% endif %}
+      </p>
+      {% if not persistent.enabled %}
+      <p class="alert alert-warning">Penyimpanan data RDP (persistent) sedang <strong>nonaktif</strong> di halaman RDP — tanpa itu, file sesi tidak terkirim ke penyimpanan permanen sehingga auto backup/restore tidak punya data untuk dicadangkan. <a href="{{ url_for('dashboard.rdp_page') }}#persistent-data">Aktifkan di halaman RDP</a>.</p>
+      {% endif %}
     {% if backup_prefs.last_status == 'failed' %}
     <div class="alert alert-warning" data-backup-auto-error>Backup otomatis terakhir gagal{% if backup_prefs.last_auto_at %} pada {{ backup_prefs.last_auto_at|human_dt }}{% endif %}{% if backup_prefs.last_error %}: {{ backup_prefs.last_error }}{% endif %}. Sistem mencoba lagi pada interval berikutnya.</div>
     {% elif backup_prefs.last_status == 'success' and backup_prefs.last_auto_at %}

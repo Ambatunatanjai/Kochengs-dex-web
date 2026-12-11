@@ -547,4 +547,5 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
             "0005_backup_auto",
             "0006_backup_interval_minutes",
             "0007_dual_mode_gateway",
+            "0008_backup_auto_restore",
         ]

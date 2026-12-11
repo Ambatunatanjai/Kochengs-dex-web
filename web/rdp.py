@@ -746,6 +746,7 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
                 "duration_minutes": duration,
                 "auto_run_enabled": auto_run,
                 "persistent_enabled": _resolve_persistent(data, config),
+                "backup_auto_restore_enabled": _resolve_auto_restore(data, config),
                 "connection_mode": _resolve_connection_mode(data, config),
             }
         configured = int(_col(config, "session_minutes", 0) or 0)
@@ -772,6 +773,7 @@ def validate_start_selection(data: dict[str, Any] | None, user_id: int) -> dict[
         "duration_minutes": duration,
         "auto_run_enabled": _resolve_auto_run(data, config, duration),
         "persistent_enabled": _resolve_persistent(data, config),
+        "backup_auto_restore_enabled": _resolve_auto_restore(data, config),
         "connection_mode": _resolve_connection_mode(data, config),
     }
 
@@ -790,6 +792,18 @@ def _resolve_persistent(data: dict[str, Any], config) -> bool:
     if "persistent_enabled" in data or "persistent" in data:
         return _truthy(data.get("persistent_enabled", data.get("persistent")))
     return bool(_col(config, "persistent_enabled", 0))
+
+
+def _resolve_auto_restore(data: dict[str, Any], config) -> bool:
+    """Auto-restore eksplisit menang; selain itu preferensi tersimpan.
+
+    Default True mempertahankan perilaku lama (persistent aktif selalu
+    direstore). Nilai ini hanya bermakna bila persistent aktif.
+    """
+    if "backup_auto_restore_enabled" in data or "auto_restore_enabled" in data or "restore_enabled" in data:
+        raw = data.get("backup_auto_restore_enabled", data.get("auto_restore_enabled", data.get("restore_enabled")))
+        return _truthy(raw)
+    return bool(_col(config, "backup_auto_restore_enabled", 1))
 
 
 def set_rdp_preferences(user_id: int, data: dict[str, Any] | None) -> dict[str, Any]:
@@ -860,6 +874,7 @@ def persistent_payload(user_id: int) -> dict[str, Any]:
         "size_bytes": None,
         "size_checked_at": None,
         "size_truncated": False,
+        "auto_restore_enabled": True,
         "max_mb": int(_cfg("PERSISTENT_MAX_MB", 100) or 100),
         "directory": str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data"),
     }
@@ -876,6 +891,7 @@ def persistent_payload(user_id: int) -> dict[str, Any]:
             "file_count": _col(config, "persistent_file_count"),
             "size_bytes": _col(config, "persistent_size_bytes"),
             "size_checked_at": _col(config, "persistent_size_checked_at"),
+            "auto_restore_enabled": bool(_col(config, "backup_auto_restore_enabled", 1)),
         }
     )
     return base
@@ -1526,6 +1542,7 @@ def _provision(app, user_id: int, session_id: int) -> None:
             return
 
         _set_progress(session_id, "configuring_secrets", "Mengatur GitHub Actions secrets")
+
         # Secret mode lain dibersihkan lewat DELETE, BUKAN set kosong:
         # GitHubClient.set_secret menolak nilai kosong ("Nilai secret ...
         # kosong.") — mengosongkannya lewat set_secret menggagalkan
@@ -1573,6 +1590,12 @@ def _provision(app, user_id: int, session_id: int) -> None:
         client.set_secret(full_name, "RDP_PASSWORD", password)
         client.set_secret(full_name, "SESSION_MINUTES", str(run_duration))
         client.set_secret(full_name, "PERSISTENT_ENABLED", "1" if run_persistent else "0")
+        run_restore = bool(_col(session_row, "backup_auto_restore_enabled", 1))
+        client.set_secret(
+            full_name,
+            "PERSISTENT_RESTORE_ENABLED",
+            "1" if (run_persistent and run_restore) else "0",
+        )
         client.set_secret(
             full_name,
             "PERSISTENT_MAX_MB",
@@ -1870,8 +1893,9 @@ def start_session(
         cursor = db.execute(
             "INSERT INTO rdp_sessions (user_id, status, phase, progress_note, started_at, expires_at, "
             "password_ciphertext, duration_minutes, auto_run_enabled, auto_run_state, restart_attempt, "
-            "parent_session_id, persistent_enabled, persistent_storage_id, connection_mode, created_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "parent_session_id, persistent_enabled, persistent_storage_id, backup_auto_restore_enabled, "
+            "connection_mode, created_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 PROVISIONING_STATUS,
@@ -1887,6 +1911,7 @@ def start_session(
                 int(parent_session_id) if parent_session_id else None,
                 1 if choice["persistent_enabled"] else 0,
                 storage_id,
+                1 if choice.get("backup_auto_restore_enabled", True) else 0,
                 choice.get("connection_mode") or gateway.MODE_TAILSCALE,
                 db.iso(now_dt),
             ),
@@ -2156,6 +2181,7 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
     gateway_error = _col(row, "gateway_error")
     baselined = int(_col(row, "expiry_baselined", 0) or 0)
     persistent_stats: dict[str, Any] | None = None
+    restore_completed = False
     metrics_update: dict[str, Any] | None = None
     # connection.json hanya perlu diambil sampai sesi dinyatakan siap;
     # setelah itu salinan di DB yang dipakai agar refresh status ringan.
@@ -2236,6 +2262,13 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
                             "file_count": connection.get("persistent_restored_files"),
                             "size_bytes": connection.get("persistent_restored_bytes"),
                         }
+                    # Runner baru melaporkan tahap restore sebelum Ready;
+                    # catat sebagai status restore terakhir pengguna.
+                    if (
+                        connection.get("persistent_restore_enabled") is not None
+                        and connection.get("persistent_restored_files") is not None
+                    ):
+                        restore_completed = True
                     phase = "ready" if status != "completed" else "finished"
         except (json.JSONDecodeError, ValueError, TypeError):
             connection_error = "connection.json tidak dapat dibaca."
@@ -2323,6 +2356,11 @@ def _sync_run_to_db(row, client: GitHubClient, full_name: str) -> None:
             )
         except (TypeError, ValueError):
             pass
+    if restore_completed:
+        db.execute(
+            "UPDATE rdp_configs SET backup_last_restore_at = ?, backup_last_restore_status = 'success' WHERE user_id = ?",
+            (db.iso(), row["user_id"]),
+        )
 
 
 def _refresh_latest(user_id: int, force: bool = False) -> None:

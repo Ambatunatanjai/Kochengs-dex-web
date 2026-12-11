@@ -26,6 +26,10 @@ $RepoRoot        = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
 $PersistentDirName   = "persistent-data"
 $PersistentRoot      = Join-Path $RepoRoot $PersistentDirName
 $PersistentEnabled   = ($env:PERSISTENT_ENABLED -eq "1")
+# Auto Restore terpisah dari snapshot: secret tidak ada (sesi lama)
+# berarti perilaku lama (restore bila persistent aktif); "0" eksplisit
+# menonaktifkan restore tanpa menghapus/mengubah snapshot yang ada.
+$PersistentRestoreEnabled = ($env:PERSISTENT_RESTORE_ENABLED -ne "0")
 $PersistentMaxMB     = 100
 $parsedMaxMB = 0
 if ([int]::TryParse($env:PERSISTENT_MAX_MB, [ref]$parsedMaxMB) -and $parsedMaxMB -gt 0) {
@@ -342,6 +346,10 @@ function Restore-PersistentData {
   $script:PersistentRestoredBytes = [long]0
   if (-not $PersistentEnabled) {
     Write-Skip "persistent storage is disabled; saved data is left untouched in the repository."
+    return
+  }
+  if (-not $PersistentRestoreEnabled) {
+    Write-Skip "auto-restore is disabled by the user; saved data stays in the repository and is not restored this session."
     return
   }
   if (-not (Test-Path $PersistentRoot)) {
@@ -830,6 +838,7 @@ $connection = @{
   gateway_tunnel_id      = if ($ConnectionMode -eq "gateway") { $env:FRPC_PROXY_NAME } else { $null }
   frpc_ready             = [bool]$script:FrpcReady
   persistent_enabled         = [bool]$PersistentEnabled
+  persistent_restore_enabled = [bool]($PersistentEnabled -and $PersistentRestoreEnabled)
   persistent_restored_files  = [int]$script:PersistentRestoredFiles
   persistent_restored_bytes  = [long]$script:PersistentRestoredBytes
 }

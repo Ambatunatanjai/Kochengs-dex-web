@@ -85,6 +85,7 @@ jobs:
           RDP_PASSWORD: ${{ secrets.RDP_PASSWORD }}
           SESSION_MINUTES: ${{ secrets.SESSION_MINUTES }}
           PERSISTENT_ENABLED: ${{ secrets.PERSISTENT_ENABLED }}
+          PERSISTENT_RESTORE_ENABLED: ${{ secrets.PERSISTENT_RESTORE_ENABLED }}
           PERSISTENT_MAX_MB: ${{ secrets.PERSISTENT_MAX_MB }}
           PERSISTENT_SYNC_MINUTES: ${{ secrets.PERSISTENT_SYNC_MINUTES }}
         run: ./scripts/setup.ps1

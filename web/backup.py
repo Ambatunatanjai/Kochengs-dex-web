@@ -13,6 +13,7 @@ snapshot baru sehingga salinan harus konsisten).
 
 from __future__ import annotations
 
+import hashlib
 import io
 import re
 import threading
@@ -195,16 +196,18 @@ def _create_backup_locked(user_id: int, automatic: bool = False) -> dict[str, An
         name = f"backup-{stamp}-{suffix}.zip"
 
     payload = buffer.getvalue()
+    checksum = hashlib.sha256(payload).hexdigest()
     client.upload_files(full_name, {f"{_backup_dir()}/{name}": payload}, "Kochengsdex: backup persistent RDP data")
     db.add_activity(
         user_id,
-        ("Backup otomatis dibuat" if automatic else "Backup data RDP dibuat") + f" ({name}, {len(payload)} byte).",
+        ("Backup otomatis dibuat" if automatic else "Backup data RDP dibuat")
+        + f" ({name}, {len(payload)} byte, sha256 {checksum[:12]}).",
         "success",
         "backup",
     )
-    rdp.security_audit(user_id, "backup_created", f"name={name} files={len(blobs)}")
+    rdp.security_audit(user_id, "backup_created", f"name={name} files={len(blobs)} sha256={checksum[:16]}")
     rdp._oplog("RDP_BACKUP_CREATED", user_id, files=len(blobs), size=len(payload))
-    return {"name": name, "size_bytes": len(payload), "file_count": len(blobs)}
+    return {"name": name, "size_bytes": len(payload), "file_count": len(blobs), "sha256": checksum}
 
 
 def delete_backup(user_id: int, name: str) -> dict[str, Any]:
@@ -317,9 +320,20 @@ def _stored_interval_minutes(config, user_id: int) -> int:
 
 
 def _parse_interval_minutes(raw, data: dict[str, Any]) -> int:
-    """Validasi ketat interval menit: preset, custom, atau angka 1..10080."""
-    if raw == "custom" or "custom_minutes" in data:
+    """Validasi ketat interval menit: preset, custom, atau angka 1..10080.
+
+    Mode custom HANYA bila nilai interval itu sendiri adalah "custom"
+    (atau interval kosong dengan custom terisi). Keberadaan key
+    ``custom_minutes`` kosong dari form tidak boleh menimpa preset —
+    itulah akar bug "harus berupa angka menit yang valid" pada semua
+    pilihan preset melalui UI.
+    """
+    if isinstance(raw, str) and raw.strip().lower() == "custom":
         raw = data.get("custom_minutes", data.get("custom", ""))
+    elif (raw is None or (isinstance(raw, str) and raw.strip() == "")) and str(
+        data.get("custom_minutes", "")
+    ).strip() != "":
+        raw = data["custom_minutes"]
     if isinstance(raw, bool):
         raise rdp.ConfigError("Interval backup otomatis harus berupa jumlah menit yang valid.")
     if isinstance(raw, float):
@@ -343,6 +357,9 @@ def backup_preferences(user_id: int) -> dict[str, Any]:
     minutes = _stored_interval_minutes(config, user_id)
     return {
         "auto_enabled": bool(_col(config, "backup_auto_enabled", 0)) if config else False,
+        "auto_restore_enabled": bool(_col(config, "backup_auto_restore_enabled", 1)) if config else True,
+        "last_restore_at": _col(config, "backup_last_restore_at") if config else None,
+        "last_restore_status": _col(config, "backup_last_restore_status") if config else None,
         "interval_minutes": minutes,
         "interval_label": _interval_label(minutes),
         "is_custom": minutes not in AUTO_INTERVAL_PRESETS_MINUTES,
@@ -363,6 +380,14 @@ def set_backup_preferences(user_id: int, data: dict[str, Any] | None) -> dict[st
     if "enabled" in data or "auto_enabled" in data:
         raw = data.get("enabled", data.get("auto_enabled"))
         enabled = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
+    auto_restore = bool(_col(config, "backup_auto_restore_enabled", 1))
+    if "auto_restore_enabled" in data or "restore_enabled" in data:
+        raw_restore = data.get("auto_restore_enabled", data.get("restore_enabled"))
+        auto_restore = (
+            raw_restore
+            if isinstance(raw_restore, bool)
+            else str(raw_restore).strip().lower() in {"1", "true", "on", "yes"}
+        )
     minutes = _stored_interval_minutes(config, user_id)
     if "interval_minutes" in data and data.get("interval_minutes") not in (None, ""):
         minutes = _parse_interval_minutes(data["interval_minutes"], data)
@@ -377,12 +402,22 @@ def set_backup_preferences(user_id: int, data: dict[str, Any] | None) -> dict[st
         minutes = _parse_interval_minutes(hours * 60, {})
     db.execute(
         "UPDATE rdp_configs SET backup_auto_enabled = ?, backup_auto_interval_minutes = ?, "
-        "backup_auto_interval_hours = ? WHERE user_id = ?",
-        (1 if enabled else 0, minutes, max(1, minutes // 60) if minutes >= 60 else 1, user_id),
+        "backup_auto_interval_hours = ?, backup_auto_restore_enabled = ? WHERE user_id = ?",
+        (
+            1 if enabled else 0,
+            minutes,
+            max(1, minutes // 60) if minutes >= 60 else 1,
+            1 if auto_restore else 0,
+            user_id,
+        ),
     )
     # Perubahan langsung diterapkan scheduler: bersihkan throttle proses ini.
     _auto_next_check.pop(user_id, None)
-    rdp.security_audit(user_id, "backup_auto_toggled", f"enabled={enabled} interval_minutes={minutes}")
+    rdp.security_audit(
+        user_id,
+        "backup_auto_toggled",
+        f"enabled={enabled} interval_minutes={minutes} auto_restore={auto_restore}",
+    )
     return backup_preferences(user_id)
 
 

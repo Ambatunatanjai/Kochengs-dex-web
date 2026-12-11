@@ -191,7 +191,7 @@ class Config:
     # marker versi lebih lama otomatis diunggah ulang pada START/sync
     # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
-    RDP_TEMPLATE_VERSION = 4
+    RDP_TEMPLATE_VERSION = 5
 
     # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
     # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya
