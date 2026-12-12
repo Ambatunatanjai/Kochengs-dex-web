@@ -82,9 +82,25 @@
     setText("[data-bot-project]", `${data.project?.file_count ?? 0} file`);
     setText("[data-bot-runtime]", data.runtime || "auto");
     setText("[data-bot-entry]", data.entry_point || "otomatis");
-    setText("[data-bot-cpu]", bot.cpu_percent != null ? `${Number(bot.cpu_percent).toFixed(1)} %` : "—");
     setText("[data-bot-mem]", bot.mem_mb != null ? `${Number(bot.mem_mb).toFixed(1)} MB` : "—");
-    setText("[data-bot-mem-percent]", bot.mem_percent != null ? `(${Number(bot.mem_percent).toFixed(1)}% dari RAM RDP)` : "");
+    setText("[data-bot-mem-percent]", bot.mem_percent != null ? `${Number(bot.mem_percent).toFixed(1)}% dari RAM RDP · proses bot ${bot.mem_mb != null ? `${Number(bot.mem_mb).toFixed(1)} MB` : "—"}` : "Data RAM tidak tersedia dari Runner.");
+    const memBar = document.querySelector("[data-bot-mem-bar]");
+    const memWrap = document.querySelector("[data-bot-mem-bar-wrap]");
+    const memPct = bot.mem_percent != null ? Math.max(0, Math.min(100, Number(bot.mem_percent))) : 0;
+    if (memBar) memBar.style.width = `${memPct}%`;
+    if (memWrap) memWrap.setAttribute("aria-valuenow", String(Math.round(memPct)));
+    setText("[data-bot-project-name]", data.project_name || "Console Bot");
+    setText("[data-bot-detected]", data.detected_runtime || "—");
+    // Banner mismatch runtime: hanya bila backend menyatakan mismatch
+    // yang belum diakui pengguna.
+    const mismatchEl = document.querySelector("[data-runtime-mismatch]");
+    if (mismatchEl) {
+      mismatchEl.hidden = !data.runtime_mismatch;
+      if (data.runtime_mismatch) {
+        setText("[data-mismatch-text]", `Selected runtime: ${data.runtime} · Detected project: ${data.detected_runtime}.`);
+        mismatchEl.dataset.detected = data.detected_runtime || "";
+      }
+    }
     setText("[data-bot-node]", bot.node_version ? `v${bot.node_version}.x (pilihan)` : "otomatis dari project/runner");
     const consoleInput = document.querySelector("[data-console-input]");
     const consoleInputBtn = document.querySelector("[data-console-input-btn]");
@@ -182,6 +198,11 @@
     const card = document.querySelector("[data-deps-progress-card]");
     if (!card || !p) return;
     const status = p.status || "installing";
+    // Payload status yang sama persis (polling 5 dtk) tidak boleh
+    // memunculkan kembali kartu yang sudah selesai dan disembunyikan.
+    const depsKey = `${status}|${p.updated_at || ""}|${p.done_packages ?? ""}|${p.error || ""}`;
+    if (status === "success" && state.lastDepsKey === depsKey) return;
+    state.lastDepsKey = depsKey;
     card.hidden = false;
     setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : status === "interrupted" ? "DEPENDENCY INSTALLATION INTERRUPTED" : status === "validating" ? "VALIDATING DEPENDENCIES" : status === "preparing" ? "PREPARING INSTALLATION" : "INSTALLING DEPENDENCIES");
     setText("[data-deps-runtime]", p.runtime === "python" ? "Python" : p.runtime === "node" ? "Node.js" : "Dependency");
@@ -220,12 +241,35 @@
     setText("[data-deps-elapsed]", elapsed ? `Waktu berjalan: ${elapsed}` : "");
     const eta = fmtDuration(p.eta_s);
     setText("[data-deps-eta]", status === "installing" ? (eta ? `Estimasi selesai: ± ${eta}` : "Estimasi selesai: Estimasi belum tersedia") : "");
-    setText("[data-deps-error]", p.error ? (status === "success" ? `Peringatan: ${p.error}` : `Penyebab: ${p.error}`) : status === "interrupted" ? "Penyebab: instalasi terhenti sebelum selesai (sesi/proses berakhir)." : "");
+    setText("[data-deps-error]", status === "failed" ? (p.error ? `Penyebab: ${p.error}` : "") : status === "interrupted" ? "Penyebab: instalasi terhenti sebelum selesai (sesi/proses berakhir)." : "");
+    // Daftar module yang butuh perhatian: degradasi yang dilaporkan
+    // runner sebagai error pada status success. Warning deprecated npm
+    // tidak pernah masuk ke sini (runner hanya melaporkan degradasi
+    // script/validasi). Pisahkan per titik koma dari teks runner.
+    const attentionWrap = document.querySelector("[data-deps-attention-wrap]");
+    const attentionList = document.querySelector("[data-deps-attention]");
+    let attentionItems = [];
+    if (status === "success" && p.error) {
+      attentionItems = String(p.error).split(";").map((s) => s.trim()).filter(Boolean);
+    }
+    if (attentionWrap) attentionWrap.hidden = !attentionItems.length;
+    if (attentionList) {
+      attentionList.innerHTML = "";
+      for (const label of attentionItems.slice(0, 12)) {
+        const li = document.createElement("li");
+        li.textContent = label;
+        attentionList.appendChild(li);
+      }
+    }
     const retryWrap = document.querySelector("[data-deps-retry-wrap]");
     if (retryWrap) retryWrap.hidden = !(status === "failed" || status === "interrupted");
     if (state.depsHideTimer) { clearTimeout(state.depsHideTimer); state.depsHideTimer = null; }
-    if (status === "success" && !p.error) {
-      state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 3000);
+    if (status === "success") {
+      // Selesai selalu disembunyikan (dengan atau tanpa degradasi);
+      // degradasi tetap terlihat sebagai daftar perhatian sesaat lalu
+      // kartu hilang — status backend sudah terminal, tidak muncul lagi
+      // sebagai proses aktif setelah refresh.
+      state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 4000);
     }
   }
 
@@ -234,6 +278,36 @@
   // dibatasi 500 node terakhir.
   const pendingLines = [];
   let renderScheduled = false;
+  // Echo optimistis input pengguna: baris lokal langsung tampil saat
+  // Enter, lalu dicocokkan dengan echo runner (stream "user") agar
+  // tidak tampil dua kali.
+  const optimisticUserLines = new Map(); // text -> element (antrean per teks)
+  function appendOptimisticUserLine(text) {
+    if (!el.console) return null;
+    const row = document.createElement("div");
+    row.className = "bot-console-line is-user";
+    row.style.opacity = "0.65";
+    const time = document.createElement("span");
+    time.className = "bot-console-time";
+    time.textContent = `[${fmtTime(new Date().toISOString())}]`;
+    const body = document.createElement("span");
+    body.textContent = `> ${text}`;
+    row.append(time, body);
+    el.console.appendChild(row);
+    row.scrollIntoView(false);
+    if (el.autoscroll?.checked) el.console.scrollTop = el.console.scrollHeight;
+    const bucket = optimisticUserLines.get(text) || [];
+    bucket.push(row);
+    optimisticUserLines.set(text, bucket);
+    return row;
+  }
+  function takeOptimisticUserLine(text) {
+    const bucket = optimisticUserLines.get(text);
+    if (!bucket || !bucket.length) return null;
+    const row = bucket.shift();
+    if (!bucket.length) optimisticUserLines.delete(text);
+    return row;
+  }
   function flushPendingLines() {
     renderScheduled = false;
     if (!el.console) { pendingLines.length = 0; return; }
@@ -245,6 +319,14 @@
       if (rawLine.startsWith("[DEPS-PROGRESS] ")) {
         try { renderDepsProgress(JSON.parse(rawLine.slice("[DEPS-PROGRESS] ".length))); } catch { /* payload rusak diabaikan */ }
         continue;
+      }
+      if ((item.stream || "") === "user") {
+        const sentText = rawLine.replace(/^>\s?/, "");
+        const local = takeOptimisticUserLine(sentText);
+        if (local) {
+          local.style.opacity = "";
+          continue;
+        }
       }
       const row = document.createElement("div");
       let cls = `bot-console-line is-${item.stream || "stdout"}`;
@@ -487,6 +569,8 @@
         body: {
           runtime: form.querySelector("[data-bot-runtime-input]").value,
           node_version: form.querySelector("[data-bot-node-input]")?.value || "auto",
+          python_version: form.querySelector("[data-bot-python-input]")?.value || "auto",
+          project_name: form.querySelector("[data-bot-name-input]")?.value || "",
           entry_point: form.querySelector("[data-bot-entry-input]").value,
           auto_start: Boolean(form.querySelector("[data-bot-autostart-input]")?.checked),
         },
@@ -497,6 +581,61 @@
     } catch (e) {
       if (statusEl) statusEl.textContent = e.message || "Penyimpanan gagal.";
       toast(e.message || "Penyimpanan gagal.", "error");
+    }
+  });
+
+  // Wizard project baru: runtime → nama → versi → File Manager.
+  const setupForm = document.querySelector("[data-bot-setup-form]");
+  function syncSetupVersionFields() {
+    const chosen = setupForm?.querySelector("input[name='setup_runtime']:checked")?.value || "node";
+    const nodeField = setupForm?.querySelector("[data-setup-node-field]");
+    const pythonField = setupForm?.querySelector("[data-setup-python-field]");
+    if (nodeField) nodeField.hidden = chosen !== "node";
+    if (pythonField) pythonField.hidden = chosen !== "python";
+  }
+  setupForm?.querySelectorAll("input[name='setup_runtime']").forEach((radio) => radio.addEventListener("change", syncSetupVersionFields));
+  syncSetupVersionFields();
+  setupForm?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const form = event.target;
+    const statusEl = form.querySelector("[data-bot-setup-status]");
+    const runtime = form.querySelector("input[name='setup_runtime']:checked")?.value || "node";
+    const body = {
+      runtime,
+      project_name: form.querySelector("[data-setup-name]")?.value || "",
+      node_version: runtime === "node" ? form.querySelector("[data-setup-node-version]")?.value || "auto" : undefined,
+      python_version: runtime === "python" ? form.querySelector("[data-setup-python-version]")?.value || "auto" : undefined,
+      entry_point: "",
+    };
+    if (statusEl) statusEl.textContent = "Menyimpan konfigurasi project…";
+    try {
+      const data = await api("/api/bot/config", { method: "POST", body });
+      toast(data.message || "Project dibuat.", "success");
+      window.location.href = "/bot/files";
+    } catch (e) {
+      if (statusEl) statusEl.textContent = e.message || "Penyimpanan gagal.";
+      toast(e.message || "Penyimpanan gagal.", "error");
+    }
+  });
+  // Banner mismatch: Switch mengganti runtime (dengan stop aman di
+  // backend); Keep mengakui mismatch tanpa mengubah pilihan.
+  document.querySelector("[data-mismatch-switch]")?.addEventListener("click", async (event) => {
+    const detected = event.target.closest("[data-runtime-mismatch]")?.dataset.detected;
+    if (!detected || !["node", "python"].includes(detected)) return;
+    try {
+      const data = await api("/api/bot/config", { method: "POST", body: { runtime: detected } });
+      renderStatus(data);
+      toast(data.message || "Runtime diganti.", "success");
+    } catch (e) {
+      toast(e.message || "Penggantian runtime gagal.", "error");
+    }
+  });
+  document.querySelector("[data-mismatch-keep]")?.addEventListener("click", async () => {
+    try {
+      const data = await api("/api/bot/config", { method: "POST", body: { runtime_ack: true } });
+      renderStatus(data);
+    } catch (e) {
+      toast(e.message || "Gagal menyimpan pilihan.", "error");
     }
   });
 
@@ -543,11 +682,14 @@
     const text = (input?.value || "").slice(0, 1000);
     if (!text.trim()) return;
     if (input) input.disabled = true;
+    const localRow = appendOptimisticUserLine(text);
     try {
       const data = await api("/api/bot/console-input", { method: "POST", body: { text } });
       if (input) { input.value = ""; input.disabled = false; input.focus(); }
       setText("[data-console-input-status]", data.message || "Input dikirim ke bot.");
     } catch (e) {
+      if (localRow) localRow.remove();
+      takeOptimisticUserLine(text);
       if (input) input.disabled = false;
       setText("[data-console-input-status]", e.message || "Input gagal dikirim.");
       toast(e.message || "Input gagal dikirim.", "error");

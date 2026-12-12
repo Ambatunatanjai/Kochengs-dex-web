@@ -1,0 +1,37 @@
+{% extends "base.html" %}
+{% block title %}Bot Manager — Activity{% endblock %}
+{% block body_class %}app-page{% endblock %}
+
+{% block content %}
+<div class="page-head" data-bot-root>
+  <div>
+    <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
+    <h1>Activity</h1>
+    <p class="page-sub">Riwayat aktivitas bot yang tercatat di server: perintah, instalasi, perubahan konfigurasi, dan error.</p>
+  </div>
+</div>
+
+{% include "_bot_nav.html" %}
+
+<section class="card">
+  <div class="card-head"><div><span class="card-kicker">Riwayat</span><h2>Aktivitas terakhir</h2></div></div>
+  {% if activities %}
+  <div class="table-wrap"><table class="data-table"><thead><tr><th>Waktu</th><th>Tingkat</th><th>Sumber</th><th>Keterangan</th></tr></thead>
+  <tbody>{% for a in activities %}<tr><td>{{ a.created_at|human_dt }}</td><td>{{ a.level }}</td><td>{{ a.source }}</td><td>{{ a.message }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}
+  <p class="inline-hint">Belum ada aktivitas yang tercatat.</p>
+  {% endif %}
+</section>
+
+<section class="card">
+  <div class="card-head"><div><span class="card-kicker">Perintah</span><h2>Perintah bot terakhir</h2></div></div>
+  {% if commands %}
+  <div class="table-wrap"><table class="data-table"><thead><tr><th>Perintah</th><th>Status</th><th>Waktu</th><th>Keterangan</th></tr></thead>
+  <tbody>{% for c in commands %}<tr><td class="mono">{{ c.type }}</td><td>{{ c.status }}</td><td>{{ c.created_at|human_dt }}</td><td>{{ c.error or '—' }}</td></tr>{% endfor %}</tbody></table></div>
+  {% else %}
+  <p class="inline-hint">Belum ada perintah bot yang dikirim.</p>
+  {% endif %}
+</section>
+
+<script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>
+{% endblock %}

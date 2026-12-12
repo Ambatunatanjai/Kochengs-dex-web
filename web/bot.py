@@ -271,6 +271,41 @@ def _children(user_id: int, logical: str) -> list[dict[str, Any]]:
 # ---------------------------------------------------------------------------
 # Konfigurasi bot & status
 # ---------------------------------------------------------------------------
+_NODE_MARKERS = {"package.json", "package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}
+_PYTHON_MARKERS = {"requirements.txt", "pyproject.toml", "setup.py", "Pipfile", "environment.yml"}
+_PROJECT_NAME_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+PYTHON_VERSION_CHOICES = {"3.11", "3.12", "3.13", "3.14"}
+
+
+def _detect_project_runtime(user_id: int) -> str | None:
+    """Deteksi jenis project dari file nyata di storage lokal panel.
+
+    Mengembalikan "node", "python", "both", atau None. Memeriksa root
+    project; bila root hanya berisi satu folder (kasus ZIP berisi satu
+    folder project), folder itu yang diperiksa.
+    """
+    try:
+        root = _project_root(user_id)
+        if not root.is_dir():
+            return None
+        names = {p.name.lower() for p in root.iterdir() if p.is_file()}
+        if not (names & (_NODE_MARKERS | _PYTHON_MARKERS)):
+            dirs = [p for p in root.iterdir() if p.is_dir()]
+            if len(dirs) == 1:
+                names = {p.name.lower() for p in dirs[0].iterdir() if p.is_file()}
+    except OSError:
+        return None
+    has_node = bool(names & _NODE_MARKERS)
+    has_python = bool(names & _PYTHON_MARKERS)
+    if has_node and has_python:
+        return "both"
+    if has_node:
+        return "node"
+    if has_python:
+        return "python"
+    return None
+
+
 def _ensure_bot_config(user_id: int):
     row = db.query_one("SELECT * FROM bot_configs WHERE user_id = ?", (user_id,))
     if row is None:
@@ -475,6 +510,7 @@ def _status_payload(user) -> dict[str, Any]:
     if config["bot_status"] == "running" and started_dt:
         uptime = max(0, int((db.utcnow() - started_dt).total_seconds()))
     _ensure_local_project(user_id)
+    _detected_runtime = _detect_project_runtime(user_id)
     file_count, total_bytes = _current_size(user_id)
     commands = db.query_all(
         "SELECT id, session_id, type, status, error, created_at, completed_at FROM bot_commands WHERE user_id = ? ORDER BY id DESC LIMIT 10",
@@ -505,6 +541,15 @@ def _status_payload(user) -> dict[str, Any]:
         "runtime": config["runtime"],
         "entry_point": config["entry_point"],
         "auto_start": bool(config["auto_start"]),
+        "project_name": config["project_name"] if "project_name" in config.keys() else None,
+        "python_version": config["python_version"] if "python_version" in config.keys() else None,
+        "detected_runtime": _detected_runtime,
+        "runtime_mismatch": bool(
+            _detected_runtime in {"node", "python"}
+            and config["runtime"] in {"node", "python"}
+            and config["runtime"] != _detected_runtime
+            and not ("runtime_ack" in config.keys() and config["runtime_ack"])
+        ),
         "bot": {
             "status": config["bot_status"],
             "pid": config["bot_pid"],
@@ -589,6 +634,39 @@ def bot_config_page():
     return render_template("bot_config.html", status=_status_payload(g.user), active_page="bot-config")
 
 
+@bp.get("/bot/setup")
+@security.login_required
+def bot_setup_page():
+    return render_template("bot_setup.html", status=_status_payload(g.user), active_page="bot-setup")
+
+
+@bp.get("/bot/activity")
+@security.login_required
+def bot_activity_page():
+    user_id = int(g.user["id"])
+    try:
+        rows = db.query_all(
+            "SELECT level, source, message, created_at FROM activity_logs WHERE user_id = ? "
+            "ORDER BY id DESC LIMIT 150",
+            (user_id,),
+        )
+        activities = [dict(r) for r in rows]
+    except Exception:
+        activities = []
+    commands = db.query_all(
+        "SELECT id, type, status, error, created_at, completed_at FROM bot_commands "
+        "WHERE user_id = ? ORDER BY id DESC LIMIT 50",
+        (user_id,),
+    )
+    return render_template(
+        "bot_activity.html",
+        status=_status_payload(g.user),
+        activities=activities,
+        commands=[dict(c) for c in commands],
+        active_page="bot-activity",
+    )
+
+
 @bp.get("/api/bot/status")
 @security.login_required
 @limiter.limit("60 per minute")
@@ -621,6 +699,32 @@ def api_bot_config():
     if "auto_start" in data:
         raw = data.get("auto_start")
         auto_start = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
+    project_name = current["project_name"] if "project_name" in current.keys() else None
+    if "project_name" in data:
+        raw_name = str(data.get("project_name") or "").strip()
+        if raw_name:
+            if not _PROJECT_NAME_RE.match(raw_name) or ".." in raw_name or raw_name in {".", ".."}:
+                raise rdp.ConfigError(
+                    "Nama project tidak valid. Gunakan huruf/angka, spasi tidak diperbolehkan, "
+                    "maksimal 64 karakter (mis. nakano-md)."
+                )
+            project_name = raw_name
+    python_version = current["python_version"] if "python_version" in current.keys() else None
+    if "python_version" in data:
+        raw_py = str(data.get("python_version") or "").strip()
+        if raw_py in ("", "auto"):
+            python_version = None
+        elif raw_py in PYTHON_VERSION_CHOICES:
+            python_version = raw_py
+        else:
+            raise rdp.ConfigError("Versi Python tidak valid. Pilihan: Otomatis, 3.11, 3.12, 3.13, 3.14.")
+    runtime_changed = runtime != current["runtime"]
+    if runtime_changed and "runtime_ack" not in data:
+        # Pergantian runtime eksplisit baru dari wizard/banner mismatch:
+        # reset pengakuan mismatch lama agar deteksi dievaluasi ulang.
+        pass
+    if "runtime_ack" in data and data.get("runtime_ack"):
+        db.execute("UPDATE bot_configs SET runtime_ack = 1 WHERE user_id = ?", (user_id,))
     node_version = current["node_version"] if "node_version" in current.keys() else None
     node_version_changed = False
     if "node_version" in data:
@@ -637,15 +741,17 @@ def api_bot_config():
         node_version_changed = new_version != node_version
         node_version = new_version
     db.execute(
-        "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, node_version = ?, updated_at = ? WHERE user_id = ?",
-        (runtime, entry, 1 if auto_start else 0, node_version, db.iso(), user_id),
+        "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, node_version = ?, "
+        "project_name = ?, python_version = ?, updated_at = ? WHERE user_id = ?",
+        (runtime, entry, 1 if auto_start else 0, node_version, project_name, python_version, db.iso(), user_id),
     )
     security.audit(
         "bot_config_saved",
-        f"runtime={runtime} entry={entry or '-'} auto_start={auto_start} node_version={node_version or 'auto'}",
+        f"runtime={runtime} entry={entry or '-'} auto_start={auto_start} node_version={node_version or 'auto'} "
+        f"python_version={python_version or 'auto'} project={project_name or '-'}",
     )
     message = "Konfigurasi bot disimpan."
-    if node_version_changed:
+    if node_version_changed or runtime_changed:
         # Ganti versi Node: hentikan bot secara aman lewat antrean command
         # biasa. Dependency tidak dihapus di sini; Runner akan memasang
         # ulang hanya bila fingerprint (termasuk versi Node aktif) berubah
@@ -666,15 +772,17 @@ def api_bot_config():
                         (db.iso(), user_id),
                     )
                     stopped = True
+        change_note = (
+            f"Runtime diubah ke {runtime}." if runtime_changed
+            else f"Versi Node.js diubah ke {node_version or 'otomatis'}."
+        )
         if stopped:
             message = (
-                f"Versi Node.js diubah ke {node_version or 'otomatis'}. Bot sedang dihentikan dengan aman; "
-                "tekan Start Bot untuk memasang/menjalankan dengan versi baru."
+                f"{change_note} Bot sedang dihentikan dengan aman; "
+                "tekan Start Bot untuk memasang/menjalankan dengan pengaturan baru."
             )
         else:
-            message = (
-                f"Versi Node.js diubah ke {node_version or 'otomatis'} dan berlaku pada Start berikutnya."
-            )
+            message = f"{change_note} Berlaku pada Start berikutnya."
     return jsonify({"ok": True, "message": message, **_status_payload(g.user)})
 
 
@@ -1172,6 +1280,7 @@ def _agent_config_payload(user_id: int) -> dict[str, Any]:
         "entry_point": config["entry_point"],
         "auto_start": bool(config["auto_start"]),
         "node_version": config["node_version"] if "node_version" in config.keys() else None,
+        "python_version": config["python_version"] if "python_version" in config.keys() else None,
         "project_subdir": PROJECT_SUBDIR,
     }
 

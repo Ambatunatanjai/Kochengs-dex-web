@@ -30,6 +30,22 @@
         <span class="field-help">Node: package.json + lockfile (npm/pnpm/yarn) dan script start bila ada. Python: requirements.txt/pyproject.toml dengan venv khusus project.</span>
       </label>
       <label class="field">
+        <span class="field-label">Nama project</span>
+        <input type="text" name="project_name" data-bot-name-input value="{{ status.project_name or '' }}" placeholder="mis. nakano-md" maxlength="64" spellcheck="false">
+        <span class="field-help">Huruf, angka, titik, strip, underscore — tanpa spasi/path.</span>
+      </label>
+      <label class="field">
+        <span class="field-label">Versi Python (project Python saja)</span>
+        <select name="python_version" data-bot-python-input>
+          <option value="auto" {% if not status.python_version %}selected{% endif %}>Otomatis (bawaan runner)</option>
+          <option value="3.11" {% if status.python_version == '3.11' %}selected{% endif %}>Python 3.11 — didukung hingga Okt 2027</option>
+          <option value="3.12" {% if status.python_version == '3.12' %}selected{% endif %}>Python 3.12 — didukung hingga Okt 2028</option>
+          <option value="3.13" {% if status.python_version == '3.13' %}selected{% endif %}>Python 3.13 — didukung hingga Okt 2029</option>
+          <option value="3.14" {% if status.python_version == '3.14' %}selected{% endif %}>Python 3.14 — didukung hingga Okt 2030</option>
+        </select>
+        <span class="field-help">Dipakai saat virtual environment dibuat. Versi aktif dan runtime terdeteksi dari project tampil di halaman Console.</span>
+      </label>
+      <label class="field">
         <span class="field-label">Entry point (opsional)</span>
         <input type="text" name="entry_point" data-bot-entry-input value="{{ status.entry_point or '' }}" placeholder="mis. main.py atau bot/index.js" spellcheck="false">
         <span class="field-help">Kosongkan untuk deteksi otomatis (script start package.json, lalu index.js/main.py standar).</span>

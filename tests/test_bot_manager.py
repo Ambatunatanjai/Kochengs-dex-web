@@ -1396,6 +1396,74 @@ def test_bot_config_validation(app, client, fake_github):
         assert agent_tokens.token_for_session(999999) is None
 
 
+def test_project_setup_detection_and_mismatch_ack(app, client, fake_github, bot_store):
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    base = _project_dir(bot_store, user_id)
+    base.mkdir(parents=True, exist_ok=True)
+
+    # Wizard menyimpan nama + runtime + versi secara persisten.
+    saved = client.post(
+        "/api/bot/config",
+        json={"runtime": "python", "python_version": "3.12", "project_name": "py-bot_1"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    payload = saved.get_json()
+    assert payload["project_name"] == "py-bot_1"
+    assert payload["python_version"] == "3.12"
+
+    bad_name = client.post(
+        "/api/bot/config",
+        json={"project_name": "../jahat"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_name.status_code == 400
+    bad_py = client.post(
+        "/api/bot/config",
+        json={"python_version": "2.7"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad_py.status_code == 400
+
+    # File Node terdeteksi; runtime pilihan Python → mismatch aktif.
+    (base / "package.json").write_text("{}", encoding="utf-8")
+    status = client.get("/api/bot/status").get_json()
+    assert status["detected_runtime"] == "node"
+    assert status["runtime_mismatch"] is True
+
+    # Keep: pengakuan disimpan, runtime tidak berubah, banner hilang.
+    kept = client.post(
+        "/api/bot/config",
+        json={"runtime_ack": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert kept.status_code == 200, kept.get_json()
+    assert kept.get_json()["runtime_mismatch"] is False
+    assert kept.get_json()["runtime"] == "python"
+
+    setup_page = client.get("/bot/setup")
+    assert setup_page.status_code == 200 and "Pilih Runtime".encode() in setup_page.data
+    activity_page = client.get("/bot/activity")
+    assert activity_page.status_code == 200 and "Aktivitas terakhir".encode() in activity_page.data
+
+
+def test_select_python_executable_prefers_toolcache_version(tmp_path, monkeypatch):
+    import sys as _sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    runner._preferred_python_version = "3.12"
+    fake_root = tmp_path / "tc" / "Python"
+    exe = fake_root / "3.12.8" / "x64" / ("python.exe" if _sys.platform.startswith("win") else "python")
+    exe.parent.mkdir(parents=True)
+    exe.write_text("", encoding="utf-8")
+    monkeypatch.setenv("RUNNER_TOOL_CACHE", str(tmp_path / "tc"))
+    assert runner._select_python_executable(tmp_path) == str(exe)
+    runner._preferred_python_version = "3.14"
+    assert runner._select_python_executable(tmp_path) == _sys.executable
+
+
 def test_agent_detect_entry(tmp_path):
     agent_path = Path(__file__).resolve().parent.parent / "rdp" / "agent" / "koch-runner.py"
     module = SourceFileLoader("koch_runner", str(agent_path)).load_module()

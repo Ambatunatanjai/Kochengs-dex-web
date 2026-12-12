@@ -7,8 +7,8 @@
 <div class="page-head" data-bot-root>
   <div>
     <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
-    <h1>Console Bot</h1>
-    <p class="page-sub">Kontrol dan pantau satu project bot Node.js/Python yang berjalan di RDP melalui Kocheng Runner. Start otomatis mengambil project terbaru, memeriksa dependency, lalu menjalankan bot.</p>
+    <h1 data-bot-project-name>{{ status.project_name or 'Console Bot' }}</h1>
+    <p class="page-sub">Runtime: <strong data-bot-runtime>{{ status.runtime }}</strong>{% if status.bot.node_version %} · Node.js v{{ status.bot.node_version }}.x{% endif %}{% if status.python_version %} · Python {{ status.python_version }}{% endif %} · Entry: <strong data-bot-entry>{{ status.entry_point or 'otomatis' }}</strong></p>
   </div>
   <div class="page-actions">
     <span class="status-pill" data-bot-pill data-tone="idle"><span class="status-dot"></span><span data-bot-status-label>{{ status.bot.status|upper }}</span></span>
@@ -22,53 +22,32 @@
   RDP belum aktif. Jalankan RDP terlebih dahulu dari halaman <a href="{{ url_for('dashboard.control_page') }}">Kontrol RDP</a> — Kocheng Runner aktif selama sesi RDP berjalan, tanpa perlu membuka Windows App.
 </div>
 
-<section class="resource-grid" aria-label="Ringkasan bot">
-  <article class="card resource-card">
-    <div class="card-head"><div><span class="card-kicker">Status Bot</span><h2 data-bot-state>{{ status.bot.status|upper }}</h2></div><span class="badge" data-tone="idle" data-bot-state-badge>{{ status.bot.status }}</span></div>
-    <p class="inline-hint" data-bot-uptime>{{ 'Berjalan ' ~ status.bot.uptime_seconds ~ ' detik' if status.bot.uptime_seconds is not none else 'Bot tidak sedang berjalan.' }}</p>
-    <p class="inline-hint" data-bot-error>{% if status.bot.error %}{{ status.bot.error }}{% endif %}</p>
-  </article>
-  <article class="card resource-card">
-    <div class="card-head"><div><span class="card-kicker">Kocheng Runner</span><h2 data-agent-state>{{ status.agent.state_label }}</h2></div><span class="badge" data-tone="{{ 'ok' if status.agent.online else 'idle' }}" data-agent-badge>{{ status.agent.hostname or '—' }}</span></div>
-    <p class="inline-hint" data-agent-detail>{% if status.agent.online %}Agent terhubung dari sesi RDP aktif.{% else %}Heartbeat terakhir: {{ status.agent.last_seen_at|human_dt if status.agent.last_seen_at else 'belum pernah' }}.{% endif %}</p>
-  </article>
-  <article class="card resource-card">
-    <div class="card-head"><div><span class="card-kicker">Project</span><h2 data-bot-project>{{ status.project.file_count }} file</h2></div><span class="badge" data-tone="idle">{{ (status.project.total_bytes / 1048576)|round(2) }} MB</span></div>
-    <p class="inline-hint">Runtime: <strong data-bot-runtime>{{ status.runtime }}</strong> · Entry: <strong data-bot-entry>{{ status.entry_point or 'otomatis' }}</strong></p>
-    <p class="inline-hint">Bot CPU: <span data-bot-cpu>{{ ('%.1f'|format(status.bot.cpu_percent)) ~ ' %' if status.bot.cpu_percent is not none else '—' }}</span> · RAM: <span data-bot-mem>{{ ('%.1f'|format(status.bot.mem_mb)) ~ ' MB' if status.bot.mem_mb is not none else '—' }}</span>{% if status.bot.mem_percent is not none %} <span data-bot-mem-percent>({{ '%.1f'|format(status.bot.mem_percent) }}% dari RAM RDP)</span>{% endif %} · Node.js: <strong data-bot-node>{{ ('v' ~ status.bot.node_version ~ '.x (pilihan)') if status.bot.node_version else 'otomatis dari project/runner' }}</strong></p>
-  </article>
-</section>
-
-<section class="card">
-  <div class="card-head">
-    <div><span class="card-kicker">Kontrol Bot</span><h2>Jalankan project</h2></div>
-    <span class="badge" data-tone="idle" data-bot-session-badge>{{ 'RDP aktif · ' ~ (status.session.connection_mode_label or status.session.connection_mode or '') if status.session.active else 'RDP nonaktif' }}</span>
+<div class="alert alert-warning" data-runtime-mismatch hidden>
+  <strong>Project type mismatch</strong> — <span data-mismatch-text></span>
+  <div class="bot-controls" style="margin-top:8px">
+    <button class="btn btn-primary" type="button" data-mismatch-switch>Ganti ke runtime terdeteksi</button>
+    <button class="btn btn-ghost" type="button" data-mismatch-keep>Pertahankan runtime saya</button>
   </div>
-  <p class="control-note">Start mengambil project terbaru dari File Manager, memeriksa dependency (hanya menginstal yang berubah), lalu menjalankan bot. Status <strong>Running</strong> hanya tampil setelah proses bot benar-benar terverifikasi berjalan oleh Kocheng Runner.</p>
-  <div class="bot-controls">
+</div>
+
+<section class="card" aria-label="Status dan kontrol bot">
+  <div class="card-head">
+    <div>
+      <span class="card-kicker">Status Bot</span>
+      <h2 data-bot-state>{{ status.bot.status|upper }}</h2>
+    </div>
+    <span class="badge" data-tone="idle" data-bot-state-badge>{{ status.bot.status }}</span>
+  </div>
+  <p class="inline-hint" data-bot-uptime>{{ 'Berjalan ' ~ status.bot.uptime_seconds ~ ' detik' if status.bot.uptime_seconds is not none else 'Bot tidak sedang berjalan.' }}</p>
+  <p class="inline-hint" data-bot-error>{% if status.bot.error %}{{ status.bot.error }}{% endif %}</p>
+  <div class="bot-controls" style="margin-top:10px">
     <button class="btn btn-primary btn-lg" type="button" data-bot-command="start">Start Bot</button>
-    <button class="btn btn-ghost" type="button" data-bot-command="restart">Restart Bot</button>
-    <button class="btn btn-ghost" type="button" data-bot-command="stop">Stop Bot</button>
+    <button class="btn btn-ghost btn-lg" type="button" data-bot-command="restart">Restart Bot</button>
+    <button class="btn btn-ghost btn-lg" type="button" data-bot-command="stop">Stop Bot</button>
+    <span class="badge" data-tone="idle" data-bot-session-badge>{{ 'RDP aktif · ' ~ (status.session.connection_mode_label or status.session.connection_mode or '') if status.session.active else 'RDP nonaktif' }}</span>
   </div>
   <p class="inline-hint" data-bot-command-status aria-live="polite"></p>
   <p class="inline-hint" data-bot-command-reason aria-live="polite"></p>
-</section>
-
-<section class="card" data-deps-progress-card hidden>
-  <div class="card-head">
-    <div><span class="card-kicker">Instalasi Dependency</span><h2 data-deps-title>INSTALLING DEPENDENCIES</h2></div>
-    <span class="badge" data-tone="active" data-deps-status>Installing…</span>
-  </div>
-  <p class="inline-hint"><strong data-deps-runtime>—</strong> · <span data-deps-percent-label></span></p>
-  <div class="resource-bar deps-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-deps-bar-wrap><span data-deps-bar style="width:0%"></span></div>
-  <p class="inline-hint" data-deps-packages></p>
-  <p class="inline-hint" data-deps-current></p>
-  <p class="inline-hint" data-deps-elapsed></p>
-  <p class="inline-hint" data-deps-eta></p>
-  <p class="inline-hint" data-deps-error></p>
-  <div class="bot-controls" data-deps-retry-wrap hidden>
-    <button class="btn btn-primary" type="button" data-deps-retry>Coba Lagi Instalasi</button>
-  </div>
 </section>
 
 <section class="card">
@@ -98,18 +77,42 @@
   <p class="inline-hint" data-console-input-status aria-live="polite"></p>
 </section>
 
-<section class="card">
+<section class="card" data-deps-progress-card hidden>
   <div class="card-head">
-    <div><span class="card-kicker">Activity History</span><h2>Perintah terakhir</h2></div>
+    <div><span class="card-kicker">Instalasi Dependency</span><h2 data-deps-title>INSTALLING DEPENDENCIES</h2></div>
+    <span class="badge" data-tone="active" data-deps-status>Installing…</span>
   </div>
-  <div data-bot-commands>
-    {% if status.commands %}
-    <div class="table-wrap"><table class="data-table"><thead><tr><th>Perintah</th><th>Status</th><th>Waktu</th><th>Keterangan</th></tr></thead>
-    <tbody>{% for c in status.commands %}<tr><td class="mono">{{ c.type }}</td><td>{{ c.status }}</td><td>{{ c.created_at|human_dt }}</td><td>{{ c.error or '—' }}</td></tr>{% endfor %}</tbody></table></div>
-    {% else %}
-    <p class="inline-hint">Belum ada perintah bot yang dikirim pada sesi ini.</p>
-    {% endif %}
+  <p class="inline-hint"><strong data-deps-runtime>—</strong> · <span data-deps-percent-label></span></p>
+  <div class="resource-bar deps-progress-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-deps-bar-wrap><span data-deps-bar style="width:0%"></span></div>
+  <p class="inline-hint" data-deps-packages></p>
+  <p class="inline-hint" data-deps-current></p>
+  <p class="inline-hint" data-deps-elapsed></p>
+  <p class="inline-hint" data-deps-eta></p>
+  <p class="inline-hint" data-deps-error></p>
+  <div data-deps-attention-wrap hidden>
+    <p class="inline-hint"><strong>Modules requiring attention:</strong></p>
+    <ul data-deps-attention style="margin:4px 0 0 18px"></ul>
   </div>
+  <div class="bot-controls" data-deps-retry-wrap hidden>
+    <button class="btn btn-primary" type="button" data-deps-retry>Coba Lagi Instalasi</button>
+  </div>
+</section>
+
+<section class="resource-grid" aria-label="Resource bot">
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Memory Usage</span><h2 data-bot-mem>{{ ('%.1f'|format(status.bot.mem_mb)) ~ ' MB' if status.bot.mem_mb is not none else '—' }}</h2></div></div>
+    <div class="resource-bar" role="progressbar" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" data-bot-mem-bar-wrap><span data-bot-mem-bar style="width:0%"></span></div>
+    <p class="inline-hint"><span data-bot-mem-percent>{{ ('%.1f'|format(status.bot.mem_percent)) ~ '% dari RAM RDP' if status.bot.mem_percent is not none else 'Data RAM tidak tersedia dari Runner.' }}</span></p>
+  </article>
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Kocheng Runner</span><h2 data-agent-state>{{ status.agent.state_label }}</h2></div><span class="badge" data-tone="{{ 'ok' if status.agent.online else 'idle' }}" data-agent-badge>{{ status.agent.hostname or '—' }}</span></div>
+    <p class="inline-hint" data-agent-detail>{% if status.agent.online %}Agent terhubung dari sesi RDP aktif.{% else %}Heartbeat terakhir: {{ status.agent.last_seen_at|human_dt if status.agent.last_seen_at else 'belum pernah' }}.{% endif %}</p>
+  </article>
+  <article class="card resource-card">
+    <div class="card-head"><div><span class="card-kicker">Project</span><h2 data-bot-project>{{ status.project.file_count }} file</h2></div><span class="badge" data-tone="idle">{{ (status.project.total_bytes / 1048576)|round(2) }} MB</span></div>
+    <p class="inline-hint">Node.js: <strong data-bot-node>{{ ('v' ~ status.bot.node_version ~ '.x (pilihan)') if status.bot.node_version else 'otomatis dari project/runner' }}</strong></p>
+    <p class="inline-hint">Terdeteksi di project: <strong data-bot-detected>{{ status.detected_runtime or '—' }}</strong></p>
+  </article>
 </section>
 
 <script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>

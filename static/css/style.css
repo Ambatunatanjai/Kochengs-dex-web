@@ -1605,11 +1605,23 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .bot-controls { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; margin-bottom: 6px; }
 .bot-controls .btn { min-height: 42px; }
 .bot-console {
-  height: 360px; overflow-y: auto; padding: 14px 16px;
+  height: min(62vh, 640px); min-height: 300px; overflow-y: auto; overflow-x: auto; padding: 14px 16px;
   border-radius: var(--radius-sm); border: 1px solid var(--border);
   background: #05080f; font-family: ui-monospace, "Cascadia Code", Consolas, "DejaVu Sans Mono", monospace;
   font-size: 14px; line-height: 1.65;
 }
+.bot-console-input input[type="text"],
+.bot-controls select[data-console-font] {
+  background: var(--bg-soft); color: var(--text);
+  border: 1px solid var(--border); border-radius: var(--radius-sm);
+  padding: 10px 12px; font: inherit; font-size: 0.95rem;
+}
+.bot-console-input input[type="text"]::placeholder { color: var(--muted); }
+.bot-console-input input[type="text"]:focus,
+.bot-controls select[data-console-font]:focus {
+  outline: 2px solid var(--accent); outline-offset: 1px; border-color: var(--accent);
+}
+.bot-console-input input[type="text"]:disabled { opacity: 0.55; cursor: not-allowed; }
 .bot-console-line { display: flex; gap: 10px; overflow-wrap: anywhere; white-space: pre-wrap; word-break: break-word; }
 .bot-console-time { color: var(--muted-2); flex: 0 0 auto; }
 .bot-console-line.is-stderr { color: #fda4af; }
@@ -1630,5 +1642,5 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .upload-progress .resource-bar { margin-bottom: 6px; }
 @media (max-width: 560px) {
   .bot-controls .btn { flex: 1 1 140px; }
-  .bot-console { height: 300px; font-size: 13px; padding: 12px; }
+  .bot-console { height: 42vh; min-height: 220px; font-size: 13px; padding: 12px; }
 }
