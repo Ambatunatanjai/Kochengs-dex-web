@@ -278,6 +278,60 @@ def test_replace_clears_stale_entry_point(app, client, fake_github, bot_store):
     assert status["detected_runtime"] == "python"
 
 
+def test_auto_runtime_version_detection_from_upload(app, client, fake_github, bot_store):
+    """Upload lewat File Manager mendeteksi versi runtime dari project."""
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    # Jenis runtime dipilih saat pembuatan project (wizard): Python.
+    saved = client.post(
+        "/api/bot/config",
+        json={"runtime": "python", "project_name": "py-bot"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    uploaded = client.post(
+        "/api/bot/files/upload",
+        data={
+            "path": "",
+            "files": (io.BytesIO(b"aiogram==2.25.1\nrequests==2.31.0\n"), "requirements.txt"),
+        },
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 200, uploaded.get_json()
+    assert "Python 3.11" in uploaded.get_json()["message"]
+    status = client.get("/api/bot/status").get_json()
+    assert status["python_version"] == "3.11"  # aiogram 2.x → cp311 wheel
+
+    # Pilihan manual tidak ditimpa deteksi upload berikutnya.
+    manual = client.post(
+        "/api/bot/config",
+        json={"python_version": "3.13"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert manual.status_code == 200, manual.get_json()
+    again = client.post(
+        "/api/bot/files/upload",
+        data={
+            "path": "",
+            "files": (io.BytesIO(b"flask==3.0.0\n"), "requirements.txt"),
+        },
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert again.status_code == 200, again.get_json()
+    assert client.get("/api/bot/status").get_json()["python_version"] == "3.13"
+
+    # Kembali ke Otomatis = deteksi ulang dari isi terbaru (flask → 3.12).
+    redetected = client.post(
+        "/api/bot/config",
+        json={"python_version": "auto"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert redetected.status_code == 200, redetected.get_json()
+    assert redetected.get_json()["python_version"] == "3.12"
+
+
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)
@@ -1859,7 +1913,8 @@ def test_project_setup_detection_and_mismatch_ack(app, client, fake_github, bot_
     assert kept.get_json()["runtime"] == "python"
 
     setup_page = client.get("/bot/setup")
-    assert setup_page.status_code == 200 and "Pilih Runtime".encode() in setup_page.data
+    assert setup_page.status_code == 200 and "Project Baru".encode() in setup_page.data
+    assert b"data-setup-project-files" not in setup_page.data  # tidak ada input file deteksi terpisah
     activity_page = client.get("/bot/activity")
     assert activity_page.status_code == 200 and "Aktivitas terakhir".encode() in activity_page.data
 

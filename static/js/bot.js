@@ -645,70 +645,9 @@
 
   // Wizard project baru: runtime → nama → versi → File Manager.
   const setupForm = document.querySelector("[data-bot-setup-form]");
-  function syncSetupVersionFields() {
-    const chosen = setupForm?.querySelector("input[name='setup_runtime']:checked")?.value || "node";
-    const nodeField = setupForm?.querySelector("[data-setup-node-field]");
-    const pythonField = setupForm?.querySelector("[data-setup-python-field]");
-    if (nodeField) nodeField.hidden = chosen !== "node";
-    if (pythonField) pythonField.hidden = chosen !== "python";
-  }
-  let manualRuntimeChoice = false;
-  let setupProjectFiles = [];
-  setupForm?.querySelectorAll("input[name='setup_runtime']").forEach((radio) => radio.addEventListener("change", () => {
-    manualRuntimeChoice = true;
-    syncSetupVersionFields();
-  }));
-  document.querySelector("[data-setup-project-files]")?.addEventListener("change", async (event) => {
-    const picked = [...(event.target.files || [])];
-    setupProjectFiles = picked;
-    const hint = document.querySelector("[data-setup-detect-hint]");
-    if (!picked.length) return;
-    try {
-      const form = new FormData();
-      const loosePaths = [];
-      for (const file of picked) {
-        if (file.name.toLowerCase().endsWith(".zip")) {
-          form.append("files", file);
-        } else {
-          loosePaths.push(file.webkitRelativePath || file.name);
-        }
-      }
-      if (loosePaths.length) form.append("paths", JSON.stringify(loosePaths));
-      const data = await new Promise((resolve, reject) => {
-        const xhr = new XMLHttpRequest();
-        xhr.open("POST", "/api/bot/detect-runtime");
-        window.KDS.csrfHeader?.(xhr);
-        xhr.onload = () => {
-          let parsed = {};
-          try { parsed = JSON.parse(xhr.responseText || "{}"); } catch { /* abaikan */ }
-          if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
-          else reject(new Error(parsed.error || `Deteksi gagal (HTTP ${xhr.status}).`));
-        };
-        xhr.onerror = () => reject(new Error("Deteksi gagal: jaringan bermasalah."));
-        xhr.send(form);
-      });
-      applyDetectedRuntime(data, hint);
-    } catch (e) {
-      if (hint) hint.textContent = e.message || "Deteksi otomatis gagal; pilih runtime secara manual.";
-    }
-  });
-  function applyDetectedRuntime(data, hint) {
-    const label = data.detected === "node" ? "Node.js" : "Python";
-    if (manualRuntimeChoice) {
-      if (hint) hint.textContent = data.detected
-        ? `Terdeteksi: ${label}. Pilihan manual Anda tetap dipakai.`
-        : "Hasil deteksi ambigu — pilihan manual Anda tetap dipakai.";
-      return;
-    }
-    if (data.detected) {
-      const radio = document.querySelector(`input[name='setup_runtime'][value='${data.detected}']`);
-      if (radio) { radio.checked = true; syncSetupVersionFields(); }
-      if (hint) hint.textContent = `Terdeteksi otomatis: ${label} (dari ${data.reasons.join(", ") || "struktur file"}).`;
-    } else if (hint) {
-      hint.textContent = "Hasil deteksi ambigu — pilih runtime secara manual di atas.";
-    }
-  }
-  syncSetupVersionFields();
+  // Wizard project baru: cukup pilih jenis runtime + nama. Versi
+  // runtime terdeteksi otomatis dari project setelah diunggah lewat
+  // File Manager (backend), bukan dari pemilih file di halaman ini.
   setupForm?.addEventListener("submit", async (event) => {
     event.preventDefault();
     const form = event.target;
@@ -724,26 +663,6 @@
     if (statusEl) statusEl.textContent = "Menyimpan konfigurasi project…";
     try {
       const data = await api("/api/bot/config", { method: "POST", body });
-      if (setupProjectFiles.length) {
-        if (statusEl) statusEl.textContent = "Mengunggah file project…";
-        const uploadForm = new FormData();
-        setupProjectFiles.forEach((f) => uploadForm.append("files", f));
-        uploadForm.append("path", "");
-        uploadForm.append("replace_project", "1");
-        await new Promise((resolve, reject) => {
-          const xhr = new XMLHttpRequest();
-          xhr.open("POST", "/api/bot/files/upload");
-          window.KDS.csrfHeader?.(xhr);
-          xhr.onload = () => {
-            let parsed = {};
-            try { parsed = JSON.parse(xhr.responseText || "{}"); } catch { /* abaikan */ }
-            if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
-            else reject(new Error(parsed.error || `Upload gagal (HTTP ${xhr.status}).`));
-          };
-          xhr.onerror = () => reject(new Error("Upload gagal: jaringan bermasalah."));
-          xhr.send(uploadForm);
-        });
-      }
       toast(data.message || "Project dibuat.", "success");
       window.location.href = "/bot/files";
     } catch (e) {

@@ -7,7 +7,7 @@
   <div>
     <span class="eyebrow"><span class="dot"></span> Bot Manager</span>
     <h1>Project Baru</h1>
-    <p class="page-sub">Pilih file project — runtime terdeteksi otomatis.</p>
+    <p class="page-sub">Pilih runtime, beri nama, selesai.</p>
   </div>
 </div>
 
@@ -15,7 +15,6 @@
 
 <section class="card">
   <form method="post" action="/bot/setup" data-bot-setup-form>
-    <div class="card-head"><div><span class="card-kicker">Langkah 1</span><h2>Pilih Runtime</h2></div></div>
     <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(210px,1fr))">
       <label class="field runtime-choice">
         <input type="radio" name="setup_runtime" value="node" checked>
@@ -32,48 +31,15 @@
     </div>
 
     <label class="field" style="margin-top:16px">
-      <span class="field-label">File project (ZIP, folder, atau file)</span>
-      <input type="file" data-setup-project-files multiple>
-      <span class="field-help" data-setup-detect-hint>Runtime dipilih otomatis dari isi file yang sama. Anda tetap dapat menggantinya di atas sebelum membuat project.</span>
-    </label>
-
-    <div class="card-head" style="margin-top:20px"><div><span class="card-kicker">Langkah 2</span><h2>Nama Project</h2></div></div>
-    <label class="field">
       <span class="field-label">Nama project</span>
       <input type="text" name="project_name" data-setup-name placeholder="mis. nakano-md" maxlength="64" required spellcheck="false">
     </label>
-
-    <div class="card-head" style="margin-top:20px"><div><span class="card-kicker">Langkah 3</span><h2>Versi Runtime</h2></div></div>
-    <div class="form-grid">
-      <label class="field" data-setup-node-field>
-        <span class="field-label">Versi Node.js</span>
-        <select name="node_version" data-setup-node-version>
-          <option value="auto">Otomatis</option>
-          <option value="20">Node.js 20 — EOL Apr 2026</option>
-          <option value="21">Node.js 21 — EOL Jun 2024</option>
-          <option value="22" selected>Node.js 22 LTS — hingga Apr 2027</option>
-          <option value="23">Node.js 23 — EOL Jun 2025</option>
-          <option value="24">Node.js 24 LTS — hingga Apr 2028</option>
-          <option value="25">Node.js 25 — EOL Jun 2026</option>
-        </select>
-      </label>
-      <label class="field" data-setup-python-field hidden>
-        <span class="field-label">Versi Python</span>
-        <select name="python_version" data-setup-python-version>
-          <option value="auto">Otomatis</option>
-          <option value="3.11">Python 3.11 — hingga Okt 2027</option>
-          <option value="3.12" selected>Python 3.12 — hingga Okt 2028</option>
-          <option value="3.13">Python 3.13 — hingga Okt 2029</option>
-          <option value="3.14">Python 3.14 — hingga Okt 2030</option>
-        </select>
-      </label>
-    </div>
 
     <div class="form-row" style="margin-top:20px">
       <button class="btn btn-primary btn-lg" type="submit">Buat Project</button>
       <span class="inline-hint" data-bot-setup-status aria-live="polite"></span>
     </div>
-    <p class="inline-hint">Setelah dibuat, runtime terkunci. File yang dipilih di atas langsung menjadi isi project.</p>
+    <p class="inline-hint">Unggah file project lewat File Manager setelah ini. Versi runtime terdeteksi otomatis dari isinya.</p>
   </form>
 </section>
 

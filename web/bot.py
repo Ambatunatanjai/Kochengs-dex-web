@@ -530,6 +530,109 @@ def _detect_runtime_from_paths(paths: list[str]) -> dict[str, Any]:
     return {"detected": detected, "scores": scores, "reasons": reasons[:6]}
 
 
+def _read_project_text(user_id: int, logical: str, limit: int = 262144) -> str | None:
+    try:
+        path = _resolve(user_id, logical)
+        if not path.is_file() or path.stat().st_size > limit:
+            return None
+        return path.read_text(encoding="utf-8", errors="ignore")
+    except (OSError, rdp.ConfigError):
+        return None
+
+
+def _node_major_from_spec(spec: str) -> int | None:
+    text = str(spec or "")
+    minimums = [int(n) for n in re.findall(r">=\s*v?(\d+)", text)]
+    if minimums:
+        return max(minimums)
+    match = re.match(r"\s*[\^~v=]*\s*(\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def _detect_node_version(user_id: int) -> int | None:
+    """Versi Node.js terdeteksi dari project: .nvmrc/.node-version > engines.node > default LTS 22."""
+    for name in (".nvmrc", ".node-version"):
+        text = _read_project_text(user_id, name, limit=1024)
+        if text:
+            major = _node_major_from_spec(text.strip().splitlines()[0] if text.strip() else "")
+            if major in {20, 21, 22, 23, 24, 25}:
+                return major
+    pkg_text = _read_project_text(user_id, "package.json")
+    if pkg_text:
+        try:
+            engines = (json.loads(pkg_text).get("engines") or {}).get("node")
+        except ValueError:
+            engines = None
+        major = _node_major_from_spec(str(engines or ""))
+        if major in {20, 21, 22, 23, 24, 25}:
+            return major
+        # engines menuntut major di luar pilihan yang tersedia: jangan
+        # menebak; default LTS tetap dipakai runner (auto).
+    return 22
+
+
+def _detect_python_version(user_id: int) -> str | None:
+    """Versi Python terdeteksi: .python-version > Pipfile/pyproject > kompatibilitas aiogram 2.x > default 3.12."""
+    choices = ["3.11", "3.12", "3.13", "3.14"]
+    version_text = _read_project_text(user_id, ".python-version", limit=1024)
+    if version_text:
+        match = re.match(r"\s*3\.(\d+)", version_text)
+        if match and f"3.{match.group(1)}" in choices:
+            return f"3.{match.group(1)}"
+    pipfile = _read_project_text(user_id, "Pipfile")
+    if pipfile:
+        match = re.search(r'python_version\s*=\s*"3\.(\d+)"', pipfile)
+        if match and f"3.{match.group(1)}" in choices:
+            return f"3.{match.group(1)}"
+    pyproject_text = _read_project_text(user_id, "pyproject.toml")
+    if pyproject_text:
+        match = re.search(r"requires-python\s*=\s*\"[^\"]*?>=\s*3\.(\d+)", pyproject_text)
+        if match:
+            minimum_minor = int(match.group(1))
+            for choice in choices:
+                if int(choice.split(".")[1]) >= minimum_minor:
+                    return choice
+    requirements_text = _read_project_text(user_id, "requirements.txt") or ""
+    # aiogram 2.x butuh aiohttp 3.8 (wheel hanya sampai cp311): Python 3.11
+    # adalah kombinasi kompatibel tanpa mengubah kode bot 2.x.
+    if re.search(r"(?mi)^\s*aiogram\s*(==|~=)\s*2\.", requirements_text):
+        return "3.11"
+    return "3.12"
+
+
+def _apply_auto_runtime_version(user_id: int) -> str | None:
+    """Simpan versi terdeteksi HANYA bila versi masih otomatis (NULL).
+
+    Pilihan manual pengguna tidak pernah ditimpa deteksi upload.
+    Mengembalikan label versi yang diterapkan (untuk pesan/activity).
+    """
+    config = _ensure_bot_config(user_id)
+    runtime = config["runtime"]
+    detected_type = _detect_project_runtime(user_id)
+    applied: str | None = None
+    if runtime == "node" or (runtime == "auto" and detected_type == "node"):
+        if "node_version" in config.keys() and config["node_version"] is None:
+            version = _detect_node_version(user_id)
+            if version:
+                db.execute(
+                    "UPDATE bot_configs SET node_version = ?, updated_at = ? WHERE user_id = ?",
+                    (version, db.iso(), user_id),
+                )
+                applied = f"Node.js {version}"
+    if applied is None and (runtime == "python" or (runtime == "auto" and detected_type == "python")):
+        if "python_version" in config.keys() and config["python_version"] is None:
+            version = _detect_python_version(user_id)
+            if version:
+                db.execute(
+                    "UPDATE bot_configs SET python_version = ?, updated_at = ? WHERE user_id = ?",
+                    (version, db.iso(), user_id),
+                )
+                applied = f"Python {version}"
+    if applied:
+        db.add_activity(user_id, f"Versi runtime terdeteksi otomatis dari project: {applied}.", "info", "bot")
+    return applied
+
+
 def _ensure_bot_config(user_id: int):
     row = db.query_one("SELECT * FROM bot_configs WHERE user_id = ?", (user_id,))
     if row is None:
@@ -972,6 +1075,22 @@ def api_bot_config():
                 raise rdp.ConfigError("Versi Node.js tidak valid. Pilihan: Otomatis, 20, 21, 22, 23, 24, 25.")
         node_version_changed = new_version != node_version
         node_version = new_version
+    # Memilih "Otomatis" menjalankan deteksi ulang dari project terbaru
+    # saat ini juga (bukan dibiarkan kosong tanpa hasil).
+    redetected_notes: list[str] = []
+    if "node_version" in data and node_version is None:
+        detected_node = _detect_node_version(user_id)
+        if detected_node:
+            node_version = detected_node
+            redetected_notes.append(f"Node.js {detected_node}")
+    if "python_version" in data and python_version is None:
+        detected_py = _detect_python_version(user_id)
+        if detected_py:
+            python_version = detected_py
+            redetected_notes.append(f"Python {detected_py}")
+    python_version_changed = "python_version" in data and python_version != (
+        current["python_version"] if "python_version" in current.keys() else None
+    )
     db.execute(
         "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, node_version = ?, "
         "project_name = ?, python_version = ?, updated_at = ? WHERE user_id = ?",
@@ -983,7 +1102,9 @@ def api_bot_config():
         f"python_version={python_version or 'auto'} project={project_name or '-'}",
     )
     message = "Konfigurasi bot disimpan."
-    if node_version_changed or runtime_changed:
+    if redetected_notes:
+        message += f" Versi terdeteksi otomatis: {', '.join(redetected_notes)}."
+    if node_version_changed or runtime_changed or python_version_changed:
         # Ganti versi Node: hentikan bot secara aman lewat antrean command
         # biasa. Dependency tidak dihapus di sini; Runner akan memasang
         # ulang hanya bila fingerprint (termasuk versi Node aktif) berubah
@@ -1341,12 +1462,15 @@ def api_bot_upload():
         ]
         db.add_activity(user_id, f"Project diganti dengan {len(uploaded)} file upload baru.", "success", "bot")
         security.audit("bot_project_replaced_upload", f"count={len(uploaded)} dir={logical_dir or '.'}")
+        detected_note = _apply_auto_runtime_version(user_id)
         return jsonify(
             {
                 "ok": True,
                 "uploaded": uploaded,
                 "warnings": warnings,
+                "detected_version": detected_note,
                 "message": f"Project lama diganti: {len(uploaded)} file berhasil diunggah."
+                + (f" Versi runtime terdeteksi: {detected_note}." if detected_note else "")
                 + _warn_suffix(warnings),
             }
         )
@@ -1368,9 +1492,10 @@ def api_bot_upload():
         uploaded.append({"name": Path(logical).name, "path": logical, "size_bytes": len(data)})
     db.add_activity(user_id, f"{len(uploaded)} file diunggah ke project bot.", "success", "bot")
     security.audit("bot_files_uploaded", f"count={len(uploaded)} skipped={len(skipped)} dir={logical_dir or '.'}")
+    detected_note = _apply_auto_runtime_version(user_id)
     message = f"{len(uploaded)} file berhasil diunggah." + (
         f" {len(skipped)} file identik dilewati." if skipped else ""
-    )
+    ) + (f" Versi runtime terdeteksi: {detected_note}." if detected_note else "")
     return jsonify(
         {"ok": True, "uploaded": uploaded, "warnings": warnings, "message": message + _warn_suffix(warnings)}
     )
@@ -1465,13 +1590,16 @@ def api_bot_extract():
             "bot",
         )
         security.audit("bot_zip_extracted_replace", f"name={logical_zip} files={len(staged)}")
+        detected_note = _apply_auto_runtime_version(user_id)
         return jsonify(
             {
                 "ok": True,
                 "extracted": len(staged),
                 "skipped": 0,
                 "warnings": warnings,
+                "detected_version": detected_note,
                 "message": f"Project diganti dengan hasil ekstraksi: {len(staged)} file berhasil diekstrak."
+                + (f" Versi runtime terdeteksi: {detected_note}." if detected_note else "")
                 + _warn_suffix(warnings),
             }
         )
@@ -1496,13 +1624,17 @@ def api_bot_extract():
         "bot",
     )
     security.audit("bot_zip_extracted", f"name={logical_zip} files={len(staged)}")
-    message = f"{len(staged)} file berhasil diekstrak." + (f" {len(skipped)} file identik dilewati." if skipped else "")
+    detected_note = _apply_auto_runtime_version(user_id)
+    message = f"{len(staged)} file berhasil diekstrak." + (f" {len(skipped)} file identik dilewati." if skipped else "") + (
+        f" Versi runtime terdeteksi: {detected_note}." if detected_note else ""
+    )
     return jsonify(
         {
             "ok": True,
             "extracted": len(staged),
             "skipped": len(skipped),
             "warnings": warnings,
+            "detected_version": detected_note,
             "message": message + _warn_suffix(warnings),
         }
     )
