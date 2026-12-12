@@ -1072,6 +1072,14 @@ def test_summarize_install_failure_pip_lines():
         ["Collecting foo", "ERROR: Could not find a version that satisfies foo==9.9"]
     )
     assert "ERROR: Could not find a version" in text
+    text = module.summarize_install_failure(
+        [
+            "Building wheel for nativepkg (setup.py): finished with status 'error'",
+            "error: subprocess-exited-with-error",
+            "error: command 'C:\\BuildTools\\VC\\Tools\\MSVC\\cl.exe' failed with exit code 1",
+        ]
+    )
+    assert "cl.exe" in text
 
 
 def test_validate_node_deps_missing_loadable_and_degraded(tmp_path):
@@ -1386,6 +1394,92 @@ def test_validate_node_deps_optional_missing_is_warning_not_failure(tmp_path):
     error, warnings = runner._validate_node_deps(proj, node_exe, set())
     assert error is None
     assert any("opt-alien" in w for w in warnings)
+
+
+def test_parse_requirements_file_handles_includes_extras_markers(tmp_path):
+    module = _load_runner_module()
+    (tmp_path / "sub-req.txt").write_text("requests>=2.28\n", encoding="utf-8")
+    req = tmp_path / "requirements.txt"
+    req.write_text(
+        "# komentar\n"
+        "flask==3.0.0  # inline comment\n"
+        "uvicorn[standard]>=0.29 ; python_version >= '3.8'\n"
+        "-r sub-req.txt\n"
+        "--extra-index-url https://example.invalid/simple\n"
+        "\n",
+        encoding="utf-8",
+    )
+    parsed = module.parse_requirements_file(req)
+    assert [name for name, _raw in parsed] == ["flask", "uvicorn", "requests"]
+
+
+def test_validate_python_deps_missing_degraded_vs_hard(tmp_path):
+    import sys as _sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    exe = _sys.executable
+    error, warnings = runner._validate_python_deps(Path(exe), ["pip"], set())
+    assert error is None and warnings == []
+    error, warnings = runner._validate_python_deps(
+        Path(exe), ["definitely-not-installed-koch-xyz"], set()
+    )
+    assert error and "definitely-not-installed-koch-xyz" in error
+    error, warnings = runner._validate_python_deps(
+        Path(exe), ["definitely-not-installed-koch-xyz"], {"definitely-not-installed-koch-xyz"}
+    )
+    assert error is None and any("definitely-not-installed-koch-xyz" in w for w in warnings)
+
+
+def test_python_ensure_two_phase_wheel_then_per_package(tmp_path):
+    """Wheel-only gagal → per-package --prefer-binary; package yang build-nya
+    gagal (cl.exe) menjadi degradasi terbuka, sisanya tetap sukses."""
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True)
+    (proj / "main.py").write_text("print('halo')\n", encoding="utf-8")
+    (proj / "requirements.txt").write_text("goodpkg==1.0\nbadpkg==2.0\n", encoding="utf-8")
+    cmds: list[list[str]] = []
+
+    def fake_stream(cmd, cwd, timeout=900, on_proc=None, env=None):
+        cmds.append([str(c) for c in cmd])
+        joined = " ".join(str(c) for c in cmd)
+        if "-m" in cmd and "venv" in cmd:
+            scripts = proj / ".venv" / "Scripts"
+            scripts.mkdir(parents=True, exist_ok=True)
+            (scripts / "python.exe").write_text("", encoding="utf-8")
+            return 0
+        if "--only-binary=:all:" in joined:
+            runner._output_tail = ["ERROR: Could not find a version that satisfies the requirement badpkg"]
+            return 1
+        if "badpkg" in joined:
+            runner._output_tail = [
+                "ERROR: Failed building wheel for badpkg",
+                "error: command 'C:\\BuildTools\\VC\\Tools\\MSVC\\cl.exe' failed with exit code 1",
+            ]
+            return 1
+        return 0
+
+    seen_degraded: dict[str, set] = {}
+
+    def fake_validate(venv_python, dist_names, degraded):
+        seen_degraded["value"] = set(degraded)
+        return None, []
+
+    runner._run_stream = fake_stream
+    runner._validate_python_deps = fake_validate
+    runner.ensure_deps("python")
+    joined_cmds = [" ".join(c) for c in cmds]
+    assert any("--only-binary=:all:" in c for c in joined_cmds)
+    assert any("--prefer-binary" in c and "goodpkg" in c for c in joined_cmds)
+    assert any("--prefer-binary" in c and "badpkg" in c for c in joined_cmds)
+    assert "badpkg" in seen_degraded["value"]
+    payloads = _drain_progress(runner)
+    final = payloads[-1]
+    assert final["status"] == "success"
+    assert final["error"] and "badpkg" in final["error"] and "cl.exe" in final["error"]
+    assert (proj / ".venv" / ".koch-state.json").is_file()
 
 
 def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
