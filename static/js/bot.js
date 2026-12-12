@@ -654,6 +654,7 @@
     const statusEl = form.querySelector("[data-bot-setup-status]");
     const runtime = form.querySelector("input[name='setup_runtime']:checked")?.value || "node";
     const body = {
+      create_project: true,
       runtime,
       project_name: form.querySelector("[data-setup-name]")?.value || "",
       node_version: runtime === "node" ? form.querySelector("[data-setup-node-version]")?.value || "auto" : undefined,
@@ -670,6 +671,43 @@
       toast(e.message || "Penyimpanan gagal.", "error");
     }
   });
+  // Daftar project tersimpan (setup page): aktifkan project lain tanpa
+  // mengubah runtime project mana pun.
+  async function loadSetupProjects() {
+    const wrap = document.querySelector("[data-setup-projects]");
+    const card = document.querySelector("[data-setup-projects-card]");
+    if (!wrap || !card) return;
+    try {
+      const data = await api("/api/bot/projects");
+      const projects = data.projects || [];
+      if (!projects.length) return;
+      card.hidden = false;
+      wrap.innerHTML = "";
+      for (const project of projects) {
+        const row = document.createElement("div");
+        row.className = "bot-controls";
+        const label = document.createElement("span");
+        label.textContent = `${project.name || "Project"} · ${project.runtime}${project.active ? " · aktif" : ""}`;
+        row.appendChild(label);
+        if (!project.active) {
+          const btn = document.createElement("button");
+          btn.type = "button";
+          btn.className = "btn btn-ghost";
+          btn.textContent = "Aktifkan";
+          btn.addEventListener("click", async () => {
+            try {
+              const result = await api("/api/bot/projects/switch", { method: "POST", body: { project_id: project.id } });
+              toast(result.message || "Project diaktifkan.", "success");
+              loadSetupProjects();
+            } catch (e) { toast(e.message || "Gagal mengaktifkan project.", "error"); }
+          });
+          row.appendChild(btn);
+        }
+        wrap.appendChild(row);
+      }
+    } catch { /* daftar project opsional di halaman ini */ }
+  }
+  loadSetupProjects();
   // Banner mismatch: Switch mengganti runtime (dengan stop aman di
   // backend); Keep mengakui mismatch tanpa mengubah pilihan.
   document.querySelector("[data-mismatch-switch]")?.addEventListener("click", async (event) => {

@@ -332,6 +332,66 @@ def test_auto_runtime_version_detection_from_upload(app, client, fake_github, bo
     assert redetected.get_json()["python_version"] == "3.12"
 
 
+def test_multiple_projects_coexist_with_independent_runtime_locks(app, client, fake_github, bot_store):
+    """Regresi bug kritis: membuat project Node setelah Python TIDAK boleh
+    ditolak validasi lock project lama — kunci berlaku per project."""
+    _uid, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+
+    py_created = client.post(
+        "/api/bot/config",
+        json={"create_project": True, "runtime": "python", "project_name": "py-proj"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert py_created.status_code == 200, py_created.get_json()
+    uploaded = client.post(
+        "/api/bot/files/upload",
+        data={"path": "", "files": (io.BytesIO(b"aiogram==2.25.1\n"), "requirements.txt")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 200, uploaded.get_json()
+    py_id = py_created.get_json()["bot"]["project_id"]
+    assert client.get("/api/bot/status").get_json()["python_version"] == "3.11"
+
+    node_created = client.post(
+        "/api/bot/config",
+        json={"create_project": True, "runtime": "node", "project_name": "node-proj"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert node_created.status_code == 200, node_created.get_json()
+    node_id = node_created.get_json()["bot"]["project_id"]
+    assert node_id != py_id
+    assert node_created.get_json()["runtime"] == "node"
+    # File project Python tidak ikut ke project Node baru.
+    listing = client.get("/api/bot/files?path=").get_json()
+    assert listing["items"] == []
+
+    # Kunci tetap menolak penggantian runtime project yang AKTIF.
+    relock = client.post(
+        "/api/bot/config",
+        json={"runtime": "python"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert relock.status_code == 400
+
+    projects = client.get("/api/bot/projects").get_json()["projects"]
+    by_id = {p["id"]: p for p in projects}
+    assert by_id[py_id]["runtime"] == "python" and by_id[py_id]["python_version"] == "3.11"
+    assert by_id[node_id]["runtime"] == "node"
+
+    switched = client.post(
+        "/api/bot/projects/switch",
+        json={"project_id": py_id},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert switched.status_code == 200, switched.get_json()
+    status = client.get("/api/bot/status").get_json()
+    assert status["runtime"] == "python" and status["python_version"] == "3.11"
+    back = client.get("/api/bot/files?path=").get_json()
+    assert [i["name"] for i in back["items"]] == ["requirements.txt"]
+
+
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)

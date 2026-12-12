@@ -82,6 +82,10 @@
   function toast(message, type = "info", timeout = 5200) {
     const stack = document.querySelector("[data-toast-stack]");
     if (!stack) return;
+    // Dedupe: pesan yang sama tidak ditumpuk berkali-kali.
+    const existing = [...stack.children].find((child) => child.textContent === String(message) && child.className.includes(`toast-${type}`));
+    if (existing) existing.remove();
+    while (stack.children.length >= 4) stack.firstChild.remove();
     const node = document.createElement("div");
     node.className = `toast toast-${type}`;
     node.setAttribute("role", "status");

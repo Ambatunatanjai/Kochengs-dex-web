@@ -79,7 +79,7 @@
     </div>
   </form>
   {% if not status.persistent_enabled %}
-  <p class="alert alert-warning">Penyimpanan data RDP sedang nonaktif: file project dari File Manager tetap tersimpan di server dan dikirim ke Runner saat Start, tetapi snapshot file sesi tidak berjalan. <a href="{{ url_for('dashboard.rdp_page') }}#persistent-data">Atur di halaman RDP</a>.</p>
+  <p class="alert alert-warning" style="margin-top:var(--space-3)">Penyimpanan data RDP nonaktif. File project tetap tersimpan dan dikirim saat Start, tetapi snapshot sesi tidak berjalan. <a href="{{ url_for('dashboard.rdp_page') }}#persistent-data">Atur di halaman RDP</a></p>
   {% endif %}
   <p class="inline-hint">Status bot saat ini: <strong data-bot-state>{{ status.bot.status|upper }}</strong> · Kocheng Runner: <strong data-agent-state>{{ status.agent.state_label }}</strong></p>
 </section>
