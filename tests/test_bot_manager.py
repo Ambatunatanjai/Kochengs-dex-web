@@ -1529,6 +1529,50 @@ def test_pyproject_dependency_names(tmp_path):
     assert module.pyproject_dependency_names(tmp_path) == []
 
 
+def test_forced_aiogram2_detection():
+    module = _load_runner_module()
+    assert module._forced_aiogram2([("aiogram", "aiogram==2.25.1")]) is True
+    assert module._forced_aiogram2([("aiogram", "aiogram~=2.0")]) is True
+    assert module._forced_aiogram2([("aiogram", "aiogram>=2.25,<3")]) is True
+    assert module._forced_aiogram2([("aiogram", "aiogram>=2.25,<4")]) is False
+    assert module._forced_aiogram2([("aiogram", "aiogram>=3.0")]) is False
+    assert module._forced_aiogram2([("requests", "requests==2.31.0")]) is False
+
+
+def test_aiogram2_on_python312_fails_fast_without_compile(tmp_path):
+    """aiogram==2.25.1 di Python ≥3.12: gagal cepat dengan panduan, tanpa
+    satu pun perintah pip install dijalankan (tidak ada kompilasi cl.exe)."""
+    import sys as _sys
+
+    module = _load_runner_module()
+    if _sys.version_info < (3, 12):
+        pytest.skip("tes ini mensimulasikan venv Python >=3.12")
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True, exist_ok=True)
+    (proj / "main.py").write_text("print('halo')\n", encoding="utf-8")
+    (proj / "requirements.txt").write_text("aiogram==2.25.1\nrequests==2.31.0\n", encoding="utf-8")
+    pip_cmds: list[list[str]] = []
+
+    def fake_stream(cmd, cwd, timeout=900, on_proc=None, env=None):
+        joined = " ".join(str(c) for c in cmd)
+        if "venv" in cmd:
+            scripts = proj / ".venv" / "Scripts"
+            scripts.mkdir(parents=True, exist_ok=True)
+            (scripts / "python.exe").write_text("", encoding="utf-8")
+            return 0
+        pip_cmds.append([str(c) for c in cmd])
+        return 0
+
+    runner._run_stream = fake_stream
+    with pytest.raises(RuntimeError, match="Python 3.11"):
+        runner.ensure_deps("python")
+    assert pip_cmds == []  # tidak ada kompilasi yang dicoba sama sekali
+    payloads = _drain_progress(runner)
+    assert payloads[-1]["status"] == "failed"
+    assert "aiohttp 3.8" in (payloads[-1]["error"] or "")
+
+
 def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
     """Script satu paket gagal (kelas tfjs-node) tidak membunuh instalasi lain."""
     import shutil

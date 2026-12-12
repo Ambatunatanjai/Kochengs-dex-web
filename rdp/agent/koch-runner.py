@@ -27,7 +27,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-AGENT_VERSION = "1.11.1"
+AGENT_VERSION = "1.12.0"
 NODE_ENTRY_CANDIDATES = ("index.js", "server.js", "app.js", "main.js", "bot.js")
 PYTHON_ENTRY_CANDIDATES = ("main.py", "app.py", "bot.py", "run.py")
 
@@ -187,6 +187,25 @@ def parse_env_prefixed_command(script: str) -> tuple[dict[str, str], list[str]] 
     if not env and not used_cross_env:
         return None
     return env, rest
+
+
+def _forced_aiogram2(specs: list[tuple[str, str]]) -> bool:
+    """True bila requirement mematok aiogram cabang 2.x (==2.* / ~=2.* / <3).
+
+    aiogram 2.x membutuhkan aiohttp 3.8.x yang tidak memiliki wheel
+    CPython 3.12+ untuk Windows — instalasi di Python ≥3.12 selalu jatuh
+    ke kompilasi source (cl.exe) dan gagal di runner tanpa toolchain.
+    Mendeteksinya di awal menghindari kompilasi sia-sia berdurasi menit.
+    """
+    for name, raw in specs:
+        if str(name).lower() != "aiogram":
+            continue
+        spec = str(raw)
+        if re.search(r"(==|~=)\s*2\.", spec):
+            return True
+        if re.search(r"<\s*3(\.\d+)?\s*(,|$)", spec) and not re.search(r">=\s*3", spec):
+            return True
+    return False
 
 
 def _building_wheel_target(lines: list[str]) -> str | None:
@@ -1369,6 +1388,12 @@ class KochRunner:
             ]
             if reasons:
                 parts.append("Penyebab import: " + "; ".join(reasons[:4])[:300])
+            if any(h.lower() == "aiogram" for h in hard_names):
+                parts.append(
+                    "aiogram tidak terpasang: bila requirements mematok aiogram 2.x, "
+                    "aiohttp 3.8.x tidak punya wheel CPython 3.12+ — pilih Python 3.11 "
+                    "untuk bot ini (wheel cp311 tersedia, API 2.x tetap sama)"
+                )
             degraded_hits = [str(degraded[k]) for k in degraded if str(k).lower() in {h.lower() for h in hard_names}]
             if degraded_hits:
                 parts.append("Penyebab instalasi: " + "; ".join(degraded_hits[:4])[:300])
@@ -2551,6 +2576,21 @@ class KochRunner:
         pip_cache = str(self._pip_cache_dir())
         base_pip = [str(venv_python), "-m", "pip", "--cache-dir", pip_cache]
         install_started = time.monotonic()
+        if requirements.is_file() and _forced_aiogram2(parse_requirements_file(requirements)):
+            _pyver = self._python_version_of(venv_python) or self._python_version_of(selected_py) or ""
+            _parsed = parse_node_version(_pyver)
+            if _parsed is not None and (_parsed[0], _parsed[1]) >= (3, 12):
+                guidance = (
+                    f"Requirements mematok aiogram 2.x tetapi venv memakai Python {_pyver}. "
+                    "aiogram 2.x membutuhkan aiohttp 3.8.x yang tidak memiliki wheel untuk CPython 3.12+ "
+                    "di Windows, sehingga pip selalu jatuh ke kompilasi source (MSVC) dan gagal di runner ini. "
+                    "Pilih Python 3.11 untuk bot ini di Konfigurasi (wheel aiohttp 3.8 tersedia untuk cp311; "
+                    "API aiogram 2.x seperti executor/callback_data tetap sama). "
+                    "Migrasi ke aiogram 3.x bukan pengganti drop-in."
+                )
+                self.emit(guidance, "stderr")
+                self._emit_deps_final("python", base, "failed", started=install_started, error=guidance)
+                raise RuntimeError(guidance)
         if requirements.is_file():
             # Fase 1: wheel-only. Package dengan wheel kompatibel Python/OS/
             # arsitektur ini terpasang tanpa kompilasi apa pun (tidak ada
