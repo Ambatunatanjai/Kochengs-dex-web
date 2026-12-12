@@ -871,6 +871,50 @@ def test_validate_node_deps_missing_loadable_and_degraded(tmp_path):
     assert error is None and any("broken" in w for w in warnings)  # terdegradasi: peringatan saja
 
 
+def test_validate_node_deps_esm_top_level_await_is_not_failure(tmp_path):
+    """Paket ESM ber-top-level-await (kelas mupdf) valid lewat import().
+
+    require() melempar ERR_REQUIRE_ASYNC_MODULE pada paket seperti itu;
+    validator tidak boleh menyimpulkan instalasi gagal karenanya.
+    """
+    import shutil
+
+    module = _load_runner_module()
+    if not shutil.which("node"):
+        pytest.skip("node tidak tersedia di lingkungan test")
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    pkg = proj / "node_modules" / "async-esm"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text(
+        '{"name":"async-esm","main":"index.js","type":"module"}', encoding="utf-8"
+    )
+    (pkg / "index.js").write_text(
+        "await Promise.resolve();\nexport default 42;\n", encoding="utf-8"
+    )
+    broken = proj / "node_modules" / "broken-esm"
+    broken.mkdir(parents=True)
+    (broken / "package.json").write_text(
+        '{"name":"broken-esm","main":"index.js","type":"module"}', encoding="utf-8"
+    )
+    (broken / "index.js").write_text(
+        "await Promise.resolve();\nthrow new Error('esm binding missing');\n",
+        encoding="utf-8",
+    )
+    (proj / "package.json").write_text(
+        json.dumps({"dependencies": {"async-esm": "1"}}), encoding="utf-8"
+    )
+    node_exe = runner._select_node_executable(proj)
+    error, _warnings = runner._validate_node_deps(proj, node_exe, set())
+    assert error is None  # ERR_REQUIRE_ASYNC_MODULE bukan kegagalan
+    (proj / "package.json").write_text(
+        json.dumps({"dependencies": {"async-esm": "1", "broken-esm": "1"}}),
+        encoding="utf-8",
+    )
+    error, _warnings = runner._validate_node_deps(proj, node_exe, set())
+    assert error and "broken-esm" in error  # ESM yang benar-benar gagal tetap gagal
+
+
 def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
     """Script satu paket gagal (kelas tfjs-node) tidak membunuh instalasi lain."""
     import shutil
