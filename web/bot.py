@@ -1041,7 +1041,7 @@ def api_bot_config():
             if not _PROJECT_NAME_RE.match(raw_name) or ".." in raw_name or raw_name in {".", ".."}:
                 raise rdp.ConfigError(
                     "Nama project tidak valid. Gunakan huruf/angka, spasi tidak diperbolehkan, "
-                    "maksimal 64 karakter (mis. nakano-md)."
+                    "maksimal 64 karakter (mis. Kocheng)."
                 )
             project_name = raw_name
     python_version = current["python_version"] if "python_version" in current.keys() else None

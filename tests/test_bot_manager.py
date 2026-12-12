@@ -1322,7 +1322,7 @@ def test_windows_start_script_node_env_transformed(tmp_path):
     (proj / "package.json").write_text(
         json.dumps(
             {
-                "name": "nakano-like",
+                "name": "kocheng-like",
                 "scripts": {
                     "prestart": "node scripts/ensure-deps.js",
                     "start": "NODE_ENV=development node index.js",
