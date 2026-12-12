@@ -256,6 +256,28 @@ def test_big_zip_size_is_exact_in_listing(app, client, fake_github, bot_store):
     assert on_disk == len(payload)
 
 
+def test_replace_clears_stale_entry_point(app, client, fake_github, bot_store):
+    """Entry point project lama tidak boleh bertahan setelah replace."""
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    saved = client.post(
+        "/api/bot/config",
+        json={"runtime": "python", "entry_point": "lama.py"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    uploaded = client.post(
+        "/api/bot/files/upload",
+        data={"path": "", "files": (io.BytesIO(b"print('baru')\n"), "app.py")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 200, uploaded.get_json()
+    status = client.get("/api/bot/status").get_json()
+    assert status["entry_point"] is None
+    assert status["detected_runtime"] == "python"
+
+
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)
@@ -1794,6 +1816,53 @@ def test_select_python_executable_prefers_toolcache_version(tmp_path, monkeypatc
     assert runner._select_python_executable(tmp_path) == _sys.executable
 
 
+def test_detect_entry_nested_structures_after_project_replace(tmp_path):
+    """Struktur ZIP bertingkat harus terdeteksi pada percobaan pertama —
+    bukan hanya pola tepat-satu-subfolder."""
+    agent_path = Path(__file__).resolve().parent.parent / "rdp" / "agent" / "koch-runner.py"
+    module = SourceFileLoader("koch_runner", str(agent_path)).load_module()
+
+    # Struktur B/C/D dengan folder saudara lain (bukan satu-satunya subfolder).
+    proj = tmp_path / "Telecreatepanelnosky"
+    proj.mkdir()
+    (proj / "assets").mkdir()
+    (proj / "docs").mkdir()
+    app_dir = proj / "botapp"
+    app_dir.mkdir()
+    (app_dir / "app.py").write_text("", encoding="utf-8")
+    (app_dir / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    runtime, entry = module.detect_entry(proj, "auto", None)
+    assert runtime == "python" and entry == app_dir / "app.py"
+    assert module.effective_project_dir(proj, "auto", None) == app_dir
+
+    # src/main.py dengan requirements di root.
+    proj2 = tmp_path / "p2"
+    (proj2 / "src").mkdir(parents=True)
+    (proj2 / "tests").mkdir()
+    (proj2 / "src" / "main.py").write_text("", encoding="utf-8")
+    (proj2 / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    runtime, entry = module.detect_entry(proj2, "auto", None)
+    assert entry == proj2 / "src" / "main.py"
+    assert module.effective_project_dir(proj2, "auto", None) == proj2
+
+    # Ambigu: dua app.py pada kedalaman sama → tidak menebak.
+    proj3 = tmp_path / "p3"
+    for sub in ("a", "b"):
+        (proj3 / sub).mkdir(parents=True)
+        (proj3 / sub / "app.py").write_text("", encoding="utf-8")
+    _runtime, entry = module.detect_entry(proj3, "auto", None)
+    assert entry is None
+
+    # Lebih dangkal menang atas yang lebih dalam.
+    proj4 = tmp_path / "p4"
+    (proj4 / "bot").mkdir(parents=True)
+    (proj4 / "bot" / "bot.py").write_text("", encoding="utf-8")
+    (proj4 / "a" / "deep").mkdir(parents=True)
+    (proj4 / "a" / "deep" / "main.py").write_text("", encoding="utf-8")
+    _runtime, entry = module.detect_entry(proj4, "auto", None)
+    assert entry is not None and entry.name == "bot.py"
+
+
 def test_agent_detect_entry(tmp_path):
     agent_path = Path(__file__).resolve().parent.parent / "rdp" / "agent" / "koch-runner.py"
     module = SourceFileLoader("koch_runner", str(agent_path)).load_module()
@@ -1811,8 +1880,10 @@ def test_agent_detect_entry(tmp_path):
     runtime, entry = module.detect_entry(py_dir, "auto", None)
     assert runtime == "python" and entry.name == "main.py"
 
+    # Entry eksplisit yang sudah tidak ada (project lama) tidak dipertahankan:
+    # deteksi otomatis memakai main.py yang tersisa.
     runtime, entry = module.detect_entry(py_dir, "python", "custom.py")
-    assert runtime == "python" and entry is None
+    assert runtime == "python" and entry is not None and entry.name == "main.py"
 
     # Node: package manager dari lockfile + scripts.start + hash manifest.
     node_dir.joinpath("package.json").write_text(

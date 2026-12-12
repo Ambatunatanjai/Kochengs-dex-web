@@ -27,46 +27,123 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-AGENT_VERSION = "1.12.0"
+AGENT_VERSION = "1.13.0"
 NODE_ENTRY_CANDIDATES = ("index.js", "server.js", "app.js", "main.js", "bot.js")
 PYTHON_ENTRY_CANDIDATES = ("main.py", "app.py", "bot.py", "run.py")
+
+
+_DETECT_SKIP_DIRS = {"node_modules", ".venv", ".git", "__pycache__"}
+
+
+def _walk_candidate_dirs(project_dir: Path, max_depth: int = 3):
+    """Yield (dir, depth) dalam project sampai kedalaman terbatas."""
+    if not project_dir.is_dir():
+        return
+    queue: list[tuple[Path, int]] = [(project_dir, 0)]
+    seen: set[Path] = set()
+    while queue:
+        current, depth = queue.pop(0)
+        try:
+            resolved = current.resolve()
+        except OSError:
+            resolved = current
+        if resolved in seen:
+            continue
+        seen.add(resolved)
+        yield current, depth
+        if depth >= max_depth:
+            continue
+        try:
+            children = sorted(current.iterdir(), key=lambda p: p.name.lower())
+        except OSError:
+            continue
+        for child in children:
+            if child.is_dir() and child.name not in _DETECT_SKIP_DIRS and not child.name.startswith("."):
+                queue.append((child, depth + 1))
+
+
+def _find_python_files(project_dir: Path, max_depth: int = 3, limit: int = 10) -> list[str]:
+    found: list[str] = []
+    for directory, _depth in _walk_candidate_dirs(project_dir, max_depth):
+        try:
+            for path in sorted(directory.glob("*.py"), key=lambda p: p.name.lower()):
+                found.append(str(path.relative_to(project_dir)))
+                if len(found) >= limit:
+                    return found
+        except OSError:
+            continue
+    return found
 
 
 def detect_entry(project_dir: Path, runtime_cfg: str, entry_cfg: str | None) -> tuple[str, Path] | tuple[None, None]:
     """Tentukan (runtime, entry_abs) dari isi project; (None, None) bila tak ada.
 
-    Bila root tidak mengandung entry tetapi project hasil ekstraksi ZIP
-    memiliki tepat SATU subfolder yang mengandungnya (pola umum ZIP
-    berekstrak), deteksi dilakukan di subfolder tersebut.
+    Urutan: entry eksplisit yang masih ada → deteksi root → pencarian
+    bertingkat (kedalaman ≤3, melewati folder saudara apa pun) dengan
+    prioritas deterministik (kedalaman, lalu urutan kandidat). Bila dua
+    kandidat setara persis (kedalaman + prioritas sama di folder
+    berbeda), deteksi dianggap ambigu dan mengembalikan None alih-alih
+    menebak — pemanggil menampilkan kandidatnya kepada pengguna.
+    Entry_point konfigurasi yang sudah tidak ada (project lama yang
+    diganti) diabaikan demi deteksi otomatis baru.
     """
     result = _detect_entry_in(project_dir, runtime_cfg, entry_cfg)
     if result[1] is not None:
         return result
-    if entry_cfg or not project_dir.is_dir():
+    if entry_cfg and project_dir.is_dir():
+        # Entry terkonfigurasi basi (project lama): deteksi otomatis root.
+        retry = _detect_entry_in(project_dir, runtime_cfg, None)
+        if retry[1] is not None:
+            return retry
+        result = retry
+    if not project_dir.is_dir():
         return result
-    subdirs = [d for d in project_dir.iterdir() if d.is_dir() and d.name not in {"node_modules", ".venv", ".git"}]
-    if len(subdirs) == 1:
-        nested = _detect_entry_in(subdirs[0], runtime_cfg, None)
-        if nested[1] is not None:
-            return nested
-    return result
+    candidates: list[tuple[int, int, str, str, Path]] = []  # depth, priority, runtime, path-str, path
+    seen_paths: set[Path] = set()
+    for directory, depth in _walk_candidate_dirs(project_dir):
+        if depth == 0:
+            continue
+        nested_runtime, nested_entry = _detect_entry_in(directory, runtime_cfg, None)
+        if nested_entry is None or nested_entry in seen_paths:
+            continue
+        seen_paths.add(nested_entry)
+        if nested_runtime == "node":
+            priority = NODE_ENTRY_CANDIDATES.index(nested_entry.name) if nested_entry.name in NODE_ENTRY_CANDIDATES else 0
+        elif nested_runtime == "python":
+            priority = (
+                PYTHON_ENTRY_CANDIDATES.index(nested_entry.name)
+                if nested_entry.name in PYTHON_ENTRY_CANDIDATES
+                else len(PYTHON_ENTRY_CANDIDATES)
+            )
+        else:
+            continue
+        candidates.append((depth, priority, str(nested_entry), nested_runtime, nested_entry))
+    if not candidates:
+        return result
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    top = candidates[0]
+    if len(candidates) > 1 and candidates[1][0] == top[0] and candidates[1][1] == top[1]:
+        return top[3], None  # ambigu: dua kandidat setara, jangan menebak
+    return top[3], top[4]
 
 
 def effective_project_dir(project_dir: Path, runtime_cfg: str, entry_cfg: str | None) -> Path:
-    """Direktori aplikasi efektif (root atau subfolder tunggal berisi entry)."""
+    """Direktori aplikasi efektif: manifest terdekat di atas entry."""
     _runtime, entry = detect_entry(project_dir, runtime_cfg, entry_cfg)
     if entry is None:
         return project_dir
-    # Entry di subfolder: akar aplikasi mengikuti package.json/requirements
-    # terdekat di atas entry (maksimal satu tingkat untuk pola ZIP).
-    for parent in (entry.parent, entry.parent.parent):
+    current = entry.parent
+    while True:
         if (
-            (parent / "package.json").is_file()
-            or (parent / "requirements.txt").is_file()
-            or (parent / "pyproject.toml").is_file()
+            (current / "package.json").is_file()
+            or (current / "requirements.txt").is_file()
+            or (current / "requirements-dev.txt").is_file()
+            or (current / "pyproject.toml").is_file()
         ):
-            return parent
-    return project_dir
+            return current
+        if current == project_dir or project_dir not in current.parents:
+            return entry.parent
+        current = current.parent
 
 
 def _detect_entry_in(
@@ -108,7 +185,9 @@ def _detect_entry_in(
             if (project_dir / candidate).is_file():
                 return runtime, project_dir / candidate
         scripts = sorted(project_dir.glob("*.py"))
-        return runtime, scripts[0] if scripts else None
+        # Fallback hanya bila tepat satu file .py: memilih file pertama
+        # secara alfabetis di antara banyak modul adalah tebakan liar.
+        return runtime, scripts[0] if len(scripts) == 1 else None
     return None, None
 
 
@@ -2772,6 +2851,13 @@ class KochRunner:
         """Tentukan perintah start. Node memakai scripts.start bila ada
         (dan entry point eksplisit dari konfigurasi selalu didahulukan);
         tanpa keduanya dan tanpa file entry standar, error yang jelas."""
+        explicit_valid = bool(entry_cfg) and (self.project_dir / entry_cfg).is_file()
+        if entry_cfg and not explicit_valid:
+            self.emit(
+                f"Entry point hasil konfigurasi lama '{entry_cfg}' tidak ditemukan di project ini; "
+                "deteksi otomatis digunakan sebagai gantinya.",
+                "stderr",
+            )
         runtime, entry = detect_entry(self.project_dir, runtime_cfg, entry_cfg)
         if runtime is None:
             raise RuntimeError(
@@ -2785,7 +2871,7 @@ class KochRunner:
                 raise RuntimeError("Node.js tidak ditemukan di PATH runner.")
             self._start_env_overrides = {}
             self._prestart_pending = False
-            start_script = package_start_script(base) if not entry_cfg else None
+            start_script = package_start_script(base) if not explicit_valid else None
             if start_script:
                 # Windows CMD tidak mengenal prefiks env POSIX
                 # ("NODE_ENV=development node index.js" → 'NODE_ENV' is not
@@ -2822,9 +2908,16 @@ class KochRunner:
             return runtime, [node, str(entry)], base
         base = effective_project_dir(self.project_dir, runtime_cfg, entry_cfg)
         if entry is None:
+            found_py = _find_python_files(self.project_dir)
+            detail = (
+                "File Python yang ditemukan di project (kedalaman ≤3 folder): " + ", ".join(found_py)
+                if found_py
+                else "Tidak ada file .py sama sekali dalam kedalaman 3 folder project."
+            )
             raise RuntimeError(
-                "Entry point Python tidak ditemukan (tidak ada main.py/app.py/bot.py/run.py). "
-                "Atur Entry point di halaman Konfigurasi Bot Manager."
+                "Entry point Python tidak ditemukan (tidak ada main.py/app.py/bot.py/run.py yang unik di root maupun subfolder). "
+                + detail
+                + " Atur Entry point secara eksplisit di halaman Konfigurasi Bot Manager."
             )
         python_exe = str(self._venv_python(base)) if self._venv_python(base).is_file() else self._select_python_executable(base)
         return runtime, [python_exe, str(entry)], base

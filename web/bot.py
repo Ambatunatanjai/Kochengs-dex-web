@@ -270,6 +270,27 @@ def _apply_staged_replace(user_id: int, staged: list[tuple[str, bytes]]) -> list
     shutil.rmtree(stage_root, ignore_errors=True)
     if backup_root.exists():
         shutil.rmtree(backup_root, ignore_errors=True)
+    # Reset metadata project lama: entry point terkonfigurasi yang file-nya
+    # tidak ada di project baru dibersihkan agar Start berikutnya
+    # mendeteksi entry point dari workspace terbaru, bukan menunjuk
+    # file project sebelumnya yang sudah tidak ada.
+    try:
+        cfg_row = db.query_one("SELECT entry_point FROM bot_configs WHERE user_id = ?", (user_id,))
+        if cfg_row is not None and cfg_row["entry_point"]:
+            configured = str(cfg_row["entry_point"]).replace("\\", "/")
+            if not (project_root / configured).is_file():
+                db.execute(
+                    "UPDATE bot_configs SET entry_point = NULL, updated_at = ? WHERE user_id = ?",
+                    (db.iso(), user_id),
+                )
+                db.add_activity(
+                    user_id,
+                    f"Entry point lama '{configured}' tidak ada di project baru; direset untuk deteksi otomatis.",
+                    "info",
+                    "bot",
+                )
+    except Exception:
+        pass
     return [logical for logical, _content in staged]
 
 
@@ -422,23 +443,41 @@ PYTHON_VERSION_CHOICES = {"3.11", "3.12", "3.13", "3.14"}
 def _detect_project_runtime(user_id: int) -> str | None:
     """Deteksi jenis project dari file nyata di storage lokal panel.
 
-    Mengembalikan "node", "python", "both", atau None. Memeriksa root
-    project; bila root hanya berisi satu folder (kasus ZIP berisi satu
-    folder project), folder itu yang diperiksa.
+    Mengembalikan "node", "python", "both", atau None. Marker dicari
+    sampai kedalaman 3 folder; keberadaan file .py juga dihitung sebagai
+    penanda Python lemah.
     """
     try:
         root = _project_root(user_id)
         if not root.is_dir():
             return None
-        names = {p.name.lower() for p in root.iterdir() if p.is_file()}
-        if not (names & (_NODE_MARKERS | _PYTHON_MARKERS)):
-            dirs = [p for p in root.iterdir() if p.is_dir()]
-            if len(dirs) == 1:
-                names = {p.name.lower() for p in dirs[0].iterdir() if p.is_file()}
+        # Cari marker sampai kedalaman 3 folder (struktur ZIP bertingkat),
+        # melewati direktori regenerable/__pycache__.
+        names: set[str] = set()
+        has_py_file = False
+        queue: list[tuple[Path, int]] = [(root, 0)]
+        seen: set[Path] = set()
+        while queue:
+            current, depth = queue.pop(0)
+            try:
+                resolved = current.resolve()
+            except OSError:
+                resolved = current
+            if resolved in seen:
+                continue
+            seen.add(resolved)
+            names.update(p.name.lower() for p in current.iterdir() if p.is_file())
+            if any(p.is_file() and p.name.lower().endswith(".py") for p in current.iterdir()):
+                has_py_file = True
+            if depth >= 3:
+                continue
+            for child in current.iterdir():
+                if child.is_dir() and child.name not in {"node_modules", ".venv", "__pycache__"} and not child.name.startswith("."):
+                    queue.append((child, depth + 1))
     except OSError:
         return None
     has_node = bool(names & _NODE_MARKERS)
-    has_python = bool(names & _PYTHON_MARKERS)
+    has_python = bool(names & _PYTHON_MARKERS) or has_py_file
     if has_node and has_python:
         return "both"
     if has_node:
