@@ -398,6 +398,16 @@
     return b;
   }
 
+  function closeAllFmMenus() {
+    document.querySelectorAll(".fm-menu").forEach((menu) => { menu.hidden = true; });
+  }
+  document.addEventListener("click", (event) => {
+    if (!event.target.closest(".fm-row-actions")) closeAllFmMenus();
+  });
+  document.addEventListener("keydown", (event) => {
+    if (event.key === "Escape") closeAllFmMenus();
+  });
+
   async function loadFiles(path) {
     state.path = path || "";
     renderCrumbs();
@@ -424,16 +434,36 @@
         const sizeTd = document.createElement("td");
         sizeTd.textContent = item.type === "dir" ? "—" : fmtMB(item.size_bytes);
         const act = document.createElement("td");
-        const wrap = document.createElement("div");
-        wrap.className = "backup-row-actions";
+        act.className = "fm-actions-cell";
+        const kebab = document.createElement("button");
+        kebab.type = "button";
+        kebab.className = "btn btn-ghost fm-kebab";
+        kebab.textContent = "⋮";
+        kebab.setAttribute("aria-label", `Menu untuk ${item.name}`);
+        kebab.setAttribute("aria-haspopup", "menu");
+        const menu = document.createElement("div");
+        menu.className = "fm-menu";
+        menu.setAttribute("role", "menu");
+        menu.hidden = true;
         const dl = document.createElement("a");
-        dl.className = "btn btn-ghost"; dl.textContent = "Download"; dl.href = `/api/bot/files/download?path=${encodeURIComponent(item.path)}`;
-        wrap.appendChild(dl);
+        dl.className = "fm-menu-item"; dl.textContent = "Download"; dl.href = `/api/bot/files/download?path=${encodeURIComponent(item.path)}`;
+        dl.setAttribute("role", "menuitem");
+        menu.appendChild(dl);
         if (item.is_zip) {
-          wrap.appendChild(fmButton("Extract", "btn btn-ghost", () => extractZip(item.path)));
+          menu.appendChild(fmButton("Extract", "fm-menu-item", () => extractZip(item.path, false)));
+          menu.appendChild(fmButton("Extract & Ganti Project", "fm-menu-item", () => extractZip(item.path, true)));
         }
-        wrap.appendChild(fmButton("Rename", "btn btn-ghost", () => renameItem(item)));
-        wrap.appendChild(fmButton("Hapus", "btn btn-danger", () => deleteItem(item)));
+        menu.appendChild(fmButton("Rename", "fm-menu-item", () => renameItem(item)));
+        menu.appendChild(fmButton("Hapus", "fm-menu-item is-danger", () => deleteItem(item)));
+        kebab.addEventListener("click", (event) => {
+          event.stopPropagation();
+          const willOpen = menu.hidden;
+          closeAllFmMenus();
+          menu.hidden = !willOpen;
+        });
+        const wrap = document.createElement("div");
+        wrap.className = "fm-row-actions";
+        wrap.append(kebab, menu);
         act.appendChild(wrap);
         tr.append(nameTd, sizeTd, act);
         el.body.appendChild(tr);
@@ -447,9 +477,17 @@
     }
   }
 
-  async function extractZip(path) {
+  async function extractZip(path, replaceProject) {
+    if (replaceProject) {
+      const ok = await confirmAction({
+        title: "Ganti project lama?",
+        message: `Seluruh isi project saat ini akan dihapus dan diganti dengan hasil ekstraksi "${path}". Tindakan ini tidak dapat dibatalkan.`,
+        accept: "Ya, ganti project", danger: true,
+      });
+      if (!ok) return;
+    }
     try {
-      const data = await api("/api/bot/files/extract", { method: "POST", body: { path } });
+      const data = await api("/api/bot/files/extract", { method: "POST", body: { path, replace_project: Boolean(replaceProject) } });
       toast(data.message || "Ekstraksi selesai.", "success");
       loadFiles(state.path);
     } catch (e) { toast(e.message || "Ekstraksi gagal.", "error"); }
@@ -479,12 +517,25 @@
     } catch (e) { toast(e.message || "Rename gagal.", "error"); }
   }
 
-  function uploadFiles(fileList) {
+  async function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
+    if (document.querySelector("[data-fm-replace]")?.checked) {
+      const ok = await confirmAction({
+        title: "Ganti project lama?",
+        message: "Seluruh isi project saat ini akan dihapus dan diganti dengan file yang Anda unggah. Tindakan ini tidak dapat dibatalkan.",
+        accept: "Ya, ganti project", danger: true,
+      });
+      if (!ok) return;
+    }
     const form = new FormData();
     files.forEach((f) => form.append("files", f));
     form.append("path", state.path);
+    const replaceBox = document.querySelector("[data-fm-replace]");
+    const replaceProject = Boolean(replaceBox?.checked);
+    if (replaceProject) {
+      form.append("replace_project", "1");
+    }
     show(el.progressWrap, true);
     if (el.progressBar) el.progressBar.style.width = "0%";
     setText("[data-fm-progress-label]", `Mengunggah ${files.length} file…`);
@@ -639,6 +690,20 @@
     }
   });
 
+  document.querySelector("[data-fm-delete-all]")?.addEventListener("click", async () => {
+    const ok = await confirmAction({
+      title: "Hapus semua file project?",
+      message: "Seluruh file dan folder di project ini akan dihapus permanen dari penyimpanan panel (dan bersih di RDP pada sinkronisasi berikutnya). Tindakan ini tidak dapat dibatalkan.",
+      accept: "Ya, hapus semua", danger: true,
+    });
+    if (!ok) return;
+    try {
+      const data = await api("/api/bot/files/action", { method: "POST", body: { action: "delete_all", path: "" } });
+      toast(data.message || "Semua file dihapus.", data.errors?.length ? "error" : "success");
+      loadFiles("");
+      loadStatus();
+    } catch (e) { toast(e.message || "Penghapusan gagal.", "error"); }
+  });
   el.uploadInput?.addEventListener("change", () => { uploadFiles(el.uploadInput.files); el.uploadInput.value = ""; });
   document.querySelector("[data-fm-refresh]")?.addEventListener("click", () => loadFiles(state.path));
   document.querySelector("[data-fm-mkdir]")?.addEventListener("click", async () => {

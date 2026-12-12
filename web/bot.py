@@ -18,7 +18,9 @@ import io
 import json
 import re
 import shutil
+import threading
 import zipfile
+from contextlib import contextmanager
 from functools import wraps
 from pathlib import Path
 from typing import Any, Callable
@@ -129,6 +131,128 @@ def _resolve(user_id: int, logical: str) -> Path:
     if target != root and root not in target.parents:
         raise rdp.ConfigError("Path tidak valid: di luar folder project.")
     return target
+
+
+_FM_THREAD_LOCKS: dict[int, threading.Lock] = {}
+_FM_THREAD_LOCKS_GUARD = threading.Lock()
+
+
+@contextmanager
+def _file_op_lock(user_id: int):
+    """Satu operasi file pada satu waktu per workspace pengguna.
+
+    Menggabungkan threading lock (Windows/pengujian) dengan flock antar
+    proses bila tersedia (berbagai worker gunicorn di Linux), mencegah
+    upload/extract/delete yang berjalan bersamaan saling menimpa.
+    """
+    with _FM_THREAD_LOCKS_GUARD:
+        lock = _FM_THREAD_LOCKS.setdefault(int(user_id), threading.Lock())
+    lock.acquire()
+    handle = None
+    flocked = False
+    try:
+        root = _user_root(user_id)
+        root.mkdir(parents=True, exist_ok=True)
+        handle = open(root / ".fm.lock", "a+")
+        try:
+            import fcntl
+
+            fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
+            flocked = True
+        except (ImportError, OSError, AttributeError):
+            flocked = False
+        yield
+    finally:
+        if handle is not None:
+            try:
+                if flocked:
+                    import fcntl
+
+                    fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+            except Exception:
+                pass
+            handle.close()
+        lock.release()
+
+
+def _fm_locked(fn):
+    @wraps(fn)
+    def wrapper(*args, **kwargs):
+        with _file_op_lock(int(g.user["id"])):
+            return fn(*args, **kwargs)
+
+    return wrapper
+
+
+def _clear_project_contents(user_id: int) -> tuple[int, int, list[str]]:
+    """Hapus SELURUH isi workspace project user ini (bukan root-nya).
+
+    Mengembalikan (file_count, dir_count, errors). Hanya anak langsung
+    dari root project yang disentuh; target di luar root ditolak.
+    Kegagalan per item dicatat dan tidak menghentikan sisanya.
+    """
+    root = _project_root(user_id)
+    files_deleted = 0
+    dirs_deleted = 0
+    errors: list[str] = []
+    if not root.is_dir():
+        return 0, 0, errors
+    root_resolved = root.resolve()
+    for child in sorted(root.iterdir(), key=lambda p: p.name.lower()):
+        try:
+            resolved = child.resolve()
+            if resolved.parent != root_resolved:
+                errors.append(f"{child.name}: di luar workspace, dilewati")
+                continue
+            if child.is_dir() and not child.is_symlink():
+                count = sum(1 for p in child.rglob("*") if p.is_file())
+                shutil.rmtree(child)
+                files_deleted += count
+                dirs_deleted += 1
+            else:
+                child.unlink()
+                files_deleted += 1
+        except OSError as exc:
+            errors.append(f"{child.name}: {exc}")
+    return files_deleted, dirs_deleted, errors
+
+
+def _apply_staged_replace(user_id: int, staged: list[tuple[str, bytes]]) -> list[str]:
+    """Tulis staged ke direktori staging, lalu ganti isi project sekaligus.
+
+    Urutan aman: tulis+verifikasi semua file di staging dulu; hanya bila
+    berhasil, bersihkan workspace lama dan pindahkan hasilnya. Bila
+    pembersihan/pemindahan gagal di tengah, workspace TIDAK ditinggalkan
+    setengah tertulis dari staging yang belum selesai (staging dibuang,
+    project lama masih utuh selama fase tulis staging).
+    """
+    user_root = _user_root(user_id)
+    stage_root = user_root / ".fm-stage"
+    if stage_root.exists():
+        shutil.rmtree(stage_root)
+    stage_root.mkdir(parents=True, exist_ok=True)
+    try:
+        for logical, content in staged:
+            dest = stage_root.joinpath(*logical.split("/"))
+            if stage_root.resolve() not in dest.resolve().parents and dest.resolve() != stage_root.resolve():
+                raise rdp.ConfigError(f"Path staging tidak aman: {logical}")
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            tmp = dest.with_suffix(dest.suffix + ".tmp-stage")
+            tmp.write_bytes(content)
+            tmp.replace(dest)
+    except Exception:
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise
+    _files, _dirs, errors = _clear_project_contents(user_id)
+    if errors:
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise rdp.ConfigError("Gagal membersihkan project lama: " + "; ".join(errors[:5]))
+    project_root = _project_root(user_id)
+    project_root.mkdir(parents=True, exist_ok=True)
+    for child in sorted(stage_root.iterdir(), key=lambda p: p.name.lower()):
+        shutil.move(str(child), str(project_root / child.name))
+    shutil.rmtree(stage_root, ignore_errors=True)
+    return [logical for logical, _content in staged]
 
 
 def _is_sensitive(name: str) -> bool:
@@ -1000,6 +1124,7 @@ def _check_quota(user_id: int, incoming_bytes: int, incoming_files: int) -> None
 @security.login_required
 @limiter.limit("20 per minute")
 @api_errors
+@_fm_locked
 def api_bot_upload():
     user_id = int(g.user["id"])
     content_length = request.content_length or 0
@@ -1011,6 +1136,7 @@ def api_bot_upload():
             }
         ), 413
     logical_dir = normalize_logical_path(request.form.get("path", ""))
+    replace_project = str(request.form.get("replace_project") or "").strip().lower() in {"1", "true", "on"}
     files = request.files.getlist("files") or request.files.getlist("file")
     if not files:
         raise rdp.ConfigError("Tidak ada file yang diunggah.")
@@ -1030,13 +1156,13 @@ def api_bot_upload():
             raise rdp.ConfigError(f"File {name} melebihi batas upload ({_upload_limit() // (1024 * 1024)} MB).")
         logical = f"{logical_dir}/{name}" if logical_dir else name
         dest = _resolve(user_id, logical)
-        if dest.exists():
+        if dest.exists() and not replace_project:
             if dest.is_file() and hashlib.sha256(dest.read_bytes()).hexdigest() == hashlib.sha256(data).hexdigest():
                 skipped.append(name)
                 continue
             conflicts.append(name)
             continue
-        if dest.is_dir():
+        if dest.is_dir() and not replace_project:
             conflicts.append(name)
             continue
         staged.append((logical, data))
@@ -1044,6 +1170,33 @@ def api_bot_upload():
     if conflicts:
         raise rdp.ConfigError(
             "File berikut sudah ada dengan isi berbeda (tidak ditimpa): " + ", ".join(sorted(set(conflicts)))
+        )
+    if replace_project:
+        # Mode ganti project: staging ditulis penuh dulu, workspace lama
+        # dibersihkan, lalu hasil staging dipindahkan sekaligus.
+        if len(staged) > _max_files() or incoming > _quota_bytes():
+            raise rdp.ConfigError("Upload replacement melebihi kuota penyimpanan project.")
+        _apply_staged_replace(user_id, staged)
+        warnings = [Path(logical).name for logical, _data in staged if _is_sensitive(logical)]
+        for logical, _data in staged:
+            if _is_sensitive(logical):
+                try:
+                    _resolve(user_id, logical).chmod(0o600)
+                except OSError:
+                    pass
+        uploaded = [
+            {"name": Path(logical).name, "path": logical, "size_bytes": len(data)} for logical, data in staged
+        ]
+        db.add_activity(user_id, f"Project diganti dengan {len(uploaded)} file upload baru.", "success", "bot")
+        security.audit("bot_project_replaced_upload", f"count={len(uploaded)} dir={logical_dir or '.'}")
+        return jsonify(
+            {
+                "ok": True,
+                "uploaded": uploaded,
+                "warnings": warnings,
+                "message": f"Project lama diganti: {len(uploaded)} file berhasil diunggah."
+                + _warn_suffix(warnings),
+            }
         )
     _check_quota(user_id, incoming, len(staged))
     uploaded: list[dict[str, Any]] = []
@@ -1075,10 +1228,12 @@ def api_bot_upload():
 @security.login_required
 @limiter.limit("10 per minute")
 @api_errors
+@_fm_locked
 def api_bot_extract():
     user_id = int(g.user["id"])
     data = request.get_json(silent=True) or {}
     logical_zip = normalize_logical_path(data.get("path", ""))
+    replace_project = data.get("replace_project") in (True, 1, "1", "true", "on")
     if not logical_zip.lower().endswith(".zip"):
         raise rdp.ConfigError("Hanya file .zip yang dapat diekstrak.")
     _ensure_local_project(user_id)
@@ -1116,7 +1271,7 @@ def api_bot_extract():
                     raise rdp.ConfigError("Ukuran hasil ekstraksi melebihi batas yang diizinkan.")
                 target = f"{dest_dir}/{arc}" if dest_dir else arc
                 dest = _resolve(user_id, target)
-                if dest.exists():
+                if dest.exists() and not replace_project:
                     if (
                         dest.is_file()
                         and hashlib.sha256(dest.read_bytes()).hexdigest() == hashlib.sha256(content).hexdigest()
@@ -1135,6 +1290,37 @@ def api_bot_extract():
         )
     if not staged and not skipped:
         raise rdp.ConfigError("ZIP kosong; tidak ada file yang diekstrak.")
+    if replace_project:
+        # Ekstrak & ganti project: staging penuh dulu, lalu workspace
+        # lama dibersihkan dan hasil staging dipindahkan sekaligus —
+        # isi lama tidak bercampur dengan project hasil ZIP.
+        if total_incoming > _quota_bytes():
+            raise rdp.ConfigError("Hasil ekstraksi melebihi kuota penyimpanan project.")
+        _apply_staged_replace(user_id, staged)
+        warnings = [Path(logical).name for logical, _c in staged if _is_sensitive(logical)]
+        for logical, _c in staged:
+            if _is_sensitive(logical):
+                try:
+                    _resolve(user_id, logical).chmod(0o600)
+                except OSError:
+                    pass
+        db.add_activity(
+            user_id,
+            f"{logical_zip} diekstrak sebagai pengganti project ({len(staged)} file).",
+            "success",
+            "bot",
+        )
+        security.audit("bot_zip_extracted_replace", f"name={logical_zip} files={len(staged)}")
+        return jsonify(
+            {
+                "ok": True,
+                "extracted": len(staged),
+                "skipped": 0,
+                "warnings": warnings,
+                "message": f"Project diganti dengan hasil ekstraksi: {len(staged)} file berhasil diekstrak."
+                + _warn_suffix(warnings),
+            }
+        )
     _check_quota(user_id, total_incoming, len(staged))
     warnings: list[str] = []
     for logical, content in staged:
@@ -1200,6 +1386,7 @@ def api_bot_download():
 @security.login_required
 @limiter.limit("30 per minute")
 @api_errors
+@_fm_locked
 def api_bot_file_action():
     user_id = int(g.user["id"])
     data = request.get_json(silent=True) or {}
@@ -1225,6 +1412,25 @@ def api_bot_file_action():
         else:
             target.unlink()
         message = f"{logical} dihapus."
+    elif action == "delete_all":
+        # Hapus seluruh isi workspace project user ini saja. Path dari
+        # frontend diabaikan: target selalu root project milik sendiri.
+        deleted_files, deleted_dirs, errors = _clear_project_contents(user_id)
+        message = (
+            f"{deleted_files} file dan {deleted_dirs} folder dihapus dari project."
+            + (f" Sebagian gagal: {'; '.join(errors[:5])}" if errors else "")
+        )
+        db.add_activity(user_id, message, "warning" if errors else "info", "bot")
+        security.audit("bot_delete_all", f"files={deleted_files} dirs={deleted_dirs} errors={len(errors)}")
+        return jsonify(
+            {
+                "ok": True,
+                "message": message,
+                "deleted_files": deleted_files,
+                "deleted_dirs": deleted_dirs,
+                "errors": errors[:10],
+            }
+        )
     elif action == "rename":
         new_name_raw = normalize_logical_path(data.get("new_name", ""))
         if not logical or not new_name_raw or "/" in new_name_raw:

@@ -155,6 +155,78 @@ def test_upload_and_extract_zip_with_traversal_guard(app, client, fake_github, b
     assert not (base / "evil.txt").exists()
 
 
+def test_file_manager_delete_all_replace_and_isolation(app, client, fake_github, bot_store):
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    other = app.test_client()
+    other_id, other_csrf = login_client(app, other, login="bob", github_id=2)
+    save_config(other, csrf=other_csrf, rdp_password=PASSWORD)
+    other_base = _project_dir(bot_store, other_id)
+    other_base.mkdir(parents=True, exist_ok=True)
+    (other_base / "milik-bob.txt").write_text("jangan tersentuh\n", encoding="utf-8")
+
+    base = _project_dir(bot_store, user_id)
+    (base / "sub").mkdir(parents=True, exist_ok=True)
+    (base / "lama.txt").write_text("lama\n", encoding="utf-8")
+    (base / ".tersembunyi").write_text("hidden\n", encoding="utf-8")
+    (base / "sub" / "dalam.txt").write_text("dalam\n", encoding="utf-8")
+
+    # Upload biasa tetap menolak konflik (perilaku lama dipertahankan).
+    conflict = client.post(
+        "/api/bot/files/upload",
+        data={"path": "", "files": (io.BytesIO(b"berbeda\n"), "lama.txt")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert conflict.status_code == 400
+
+    # Upload replace: project lama bersih, hanya file baru yang tersisa.
+    replaced = client.post(
+        "/api/bot/files/upload",
+        data={
+            "path": "",
+            "replace_project": "1",
+            "files": (io.BytesIO(b"console.log('baru')\n"), "index.js"),
+        },
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert replaced.status_code == 200, replaced.get_json()
+    remaining = sorted(p.name for p in base.iterdir())
+    assert remaining == ["index.js"]
+
+    # Extract & ganti project: isi ZIP menggantikan workspace bersih.
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("app/main.py", "print('baru')\n")
+    (base / "paket.zip").write_bytes(buffer.getvalue())
+    extracted = client.post(
+        "/api/bot/files/extract",
+        json={"path": "paket.zip", "replace_project": True},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert extracted.status_code == 200, extracted.get_json()
+    assert (base / "app" / "main.py").is_file()
+    assert not (base / "index.js").exists()
+    assert not (base / "paket.zip").exists()  # bagian dari project lama yang diganti
+
+    # Hapus semua: termasuk tersembunyi & bersarang; user lain utuh.
+    (base / ".rahasia").write_text("x\n", encoding="utf-8")
+    deleted = client.post(
+        "/api/bot/files/action",
+        json={"action": "delete_all", "path": ""},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert deleted.status_code == 200, deleted.get_json()
+    payload = deleted.get_json()
+    assert payload["deleted_files"] >= 2 and payload["deleted_dirs"] >= 1
+    assert list(base.iterdir()) == []
+    assert (other_base / "milik-bob.txt").read_text(encoding="utf-8") == "jangan tersentuh\n"
+
+    listing = client.get("/api/bot/files?path=").get_json()
+    assert listing["items"] == []
+
+
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)

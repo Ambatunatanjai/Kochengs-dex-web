@@ -1638,6 +1638,29 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .fm-crumb { padding: 4px 8px; }
 .fm-crumb-sep { color: var(--muted-2); }
 .fm-dir-link { font-weight: 600; }
+.fm-actions-cell { position: relative; width: 52px; }
+.fm-row-actions { display: flex; justify-content: flex-end; position: relative; }
+.fm-kebab {
+  min-width: 34px; min-height: 34px; padding: 4px 8px; font-size: 18px; line-height: 1;
+  border: 1px solid var(--border); border-radius: var(--radius-sm); background: var(--bg-soft); color: var(--text);
+}
+.fm-kebab:hover { border-color: var(--accent); color: var(--accent); }
+.fm-menu {
+  position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 190px;
+  display: flex; flex-direction: column; padding: 6px;
+  background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--radius-sm);
+  box-shadow: var(--shadow);
+}
+.fm-menu[hidden] { display: none; }
+.fm-menu-item {
+  display: block; width: 100%; text-align: left; padding: 8px 10px; font-size: 0.88rem;
+  color: var(--text); background: transparent; border: 0; border-radius: 8px; cursor: pointer; text-decoration: none;
+}
+.fm-menu-item:hover { background: var(--panel); }
+.fm-menu-item.is-danger { color: var(--danger); }
+.fm-menu-item.is-danger:hover { background: rgba(251, 113, 133, 0.14); }
+[data-fm-table] .btn { min-height: 34px; padding: 6px 12px; font-size: 0.88rem; }
+[data-fm-table] td { overflow-wrap: anywhere; }
 .upload-progress { margin: 12px 0 16px; }
 .upload-progress .resource-bar { margin-bottom: 6px; }
 @media (max-width: 560px) {
