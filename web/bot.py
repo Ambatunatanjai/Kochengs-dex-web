@@ -306,13 +306,168 @@ def _agent_state(agent) -> tuple[str, str]:
     return "disconnected", "Kocheng Runner terputus"
 
 
+def _rdp_state(latest, active_row) -> tuple[str, str, str]:
+    """Status RDP sebagai dimensi TERPISAH dari Runner dan Bot.
+
+    Mengembalikan (state, label, reason):
+    - active: sesi berjalan (connection_ready membedakan siap vs provisioning)
+    - expired: sesi terakhir sudah lewat expires_at
+    - inactive: sesi terakhir selesai/dihentikan
+    - none: belum pernah ada sesi
+    """
+    if active_row is not None:
+        ready = bool(active_row["connection_ready"]) if "connection_ready" in active_row.keys() else False
+        label = rdp._status_label(active_row, True)
+        return ("active" if ready else "provisioning", label, "")
+    if latest is None:
+        return (
+            "none",
+            "Belum ada sesi RDP",
+            "Belum ada sesi RDP. Jalankan RDP terlebih dahulu dari halaman Kontrol RDP.",
+        )
+    expires = db.parse_iso(latest["expires_at"]) if "expires_at" in latest.keys() else None
+    if latest["status"] == "expired" or (expires and expires <= db.utcnow()):
+        return (
+            "expired",
+            "Sesi kedaluwarsa",
+            "Sesi RDP terakhir sudah kedaluwarsa. Jalankan sesi RDP baru dari halaman Kontrol RDP; "
+            "Kocheng Runner hanya hidup selama sesi RDP berjalan.",
+        )
+    return (
+        "inactive",
+        rdp._status_label(latest, False),
+        "Sesi RDP terakhir sudah berhenti. Jalankan RDP baru dari halaman Kontrol RDP untuk memakai Bot Manager.",
+    )
+
+
+# Perintah yang tidak selesai melewati TTL ini dianggap macet: pending yang
+# tak pernah diambil Runner (session mati / agent tak pernah poll) dan
+# delivered yang tak pernah dilaporkan hasilnya. Tanpa reaper ini satu
+# command lama dari sesi sebelumnya membuat UI selamanya "PREPARING" dan
+# semua tombol mati (kasus produksi nyata: command sesi lama pending abadi).
+_COMMAND_PENDING_TTL_MINUTES = 45
+_COMMAND_DELIVERED_TTL_MINUTES = 45
+
+
+def _reap_stale_bot_commands(user_id: int, active_session_id: int | None) -> set[int]:
+    """Batalkan command pending/delivered yang tak lagi mungkin selesai.
+
+    Mengembalikan daftar command_id yang baru saja digagalkan. Dipanggil
+    dari jalur baca status dan sebelum antrean command baru, sehingga
+    tidak ada status abadi yang mengunci UI.
+    """
+    rows = db.query_all(
+        "SELECT id, session_id, status, created_at, delivered_at FROM bot_commands "
+        "WHERE user_id = ? AND status IN ('pending', 'delivered') ORDER BY id ASC",
+        (user_id,),
+    )
+    if not rows:
+        return set()
+    now = db.utcnow()
+    reaped: set[int] = set()
+    for row in rows:
+        reason = None
+        if active_session_id is None or int(row["session_id"]) != int(active_session_id):
+            reason = "Sesi RDP tempat perintah ini dikirim sudah tidak aktif; perintah dibatalkan."
+        else:
+            stamp = db.parse_iso(row["delivered_at"] if row["status"] == "delivered" else row["created_at"])
+            ttl = _COMMAND_DELIVERED_TTL_MINUTES if row["status"] == "delivered" else _COMMAND_PENDING_TTL_MINUTES
+            if stamp and (now - stamp).total_seconds() > ttl * 60:
+                reason = (
+                    f"Perintah tidak selesai dalam {ttl} menit "
+                    f"({'tidak pernah diambil' if row['status'] == 'pending' else 'tidak pernah dilaporkan'} Kocheng Runner); "
+                    "ditandai gagal agar tidak menggantung."
+                )
+        if reason:
+            db.execute(
+                "UPDATE bot_commands SET status = 'failed', error = ?, completed_at = ? WHERE id = ? AND status IN ('pending', 'delivered')",
+                (reason, db.iso(), int(row["id"])),
+            )
+            reaped.add(int(row["id"]))
+    if reaped:
+        # Status bot transien tanpa command aktif di sesi berjalan tidak
+        # punya pemilik; jangan biarkan 'starting' abadi. Bila sesi mati,
+        # proses bot ikut mati bersama VM sesi.
+        config = _ensure_bot_config(user_id)
+        if config["bot_status"] in {"starting", "restarting", "stopping"}:
+            remaining = db.query_one(
+                "SELECT id FROM bot_commands WHERE user_id = ? AND status IN ('pending', 'delivered') LIMIT 1",
+                (user_id,),
+            )
+            if remaining is None:
+                if active_session_id is None:
+                    db.execute(
+                        "UPDATE bot_configs SET bot_status = 'offline', bot_pid = NULL, bot_started_at = NULL, "
+                        "bot_error = 'Sesi RDP berakhir saat perintah bot diproses; bot tidak lagi berjalan.', updated_at = ? WHERE user_id = ?",
+                        (db.iso(), user_id),
+                    )
+                else:
+                    db.execute(
+                        "UPDATE bot_configs SET bot_status = 'error', bot_error = 'Perintah bot terakhir gagal/macet di Kocheng Runner. Lihat Console.', updated_at = ? WHERE user_id = ?",
+                        (db.iso(), user_id),
+                    )
+    return reaped
+
+
+def _bot_controls(
+    *, session, agent, bot_status: str, preparing: bool, preparing_type: str | None, rdp_reason: str
+) -> dict[str, Any]:
+    """Ketersediaan Start/Stop/Restart dihitung backend (bukan tebakan UI).
+
+    Setiap tombol membawa alasan eksplisit bila nonaktif, dengan prioritas:
+    perintah sedang diproses > RDP tidak aktif > Runner belum online >
+    status bot saat ini.
+    """
+    base_reason = ""
+    if preparing:
+        base_reason = (
+            f"Perintah {preparing_type or 'bot'} sedang diproses Kocheng Runner. Tunggu selesai atau lihat Console."
+        )
+    elif session is None:
+        base_reason = rdp_reason or "RDP belum aktif."
+    elif agent is None:
+        base_reason = (
+            "Kocheng Runner belum terpasang pada sesi RDP aktif ini. Tunggu agent online lalu muat ulang halaman."
+        )
+    elif not _agent_online(agent, within_seconds=90):
+        base_reason = f"{_agent_state(agent)[1]} (heartbeat terakhir {agent['last_seen_at'] or 'belum pernah'}). Bot Manager bisa dipakai setelah Runner terhubung lagi pada sesi ini."
+
+    def control(enabled: bool, state_reason: str) -> dict[str, Any]:
+        return {"enabled": bool(enabled), "reason": "" if enabled else (base_reason or state_reason)}
+
+    running_like_statuses = {"running", "starting", "restarting", "stopping"}
+    return {
+        "preparing": bool(preparing),
+        "active_command_type": preparing_type,
+        "start": control(
+            not base_reason and bot_status not in running_like_statuses,
+            "Bot sudah berjalan atau sedang dipersiapkan; Start tidak perlu diulang.",
+        ),
+        "restart": control(
+            not base_reason and bot_status in {"running", "crashed", "error"},
+            "Restart tersedia setelah bot pernah berjalan (status saat ini: %s)." % bot_status,
+        ),
+        "stop": control(
+            not base_reason and bot_status in {"running", "starting"},
+            "Bot tidak sedang berjalan; tidak ada yang perlu dihentikan.",
+        ),
+    }
+
+
 def _status_payload(user) -> dict[str, Any]:
     user_id = int(user["id"])
-    config = _ensure_bot_config(user_id)
     session = _active_session(user_id)
+    _reap_stale_bot_commands(user_id, int(session["id"]) if session else None)
+    config = _ensure_bot_config(user_id)
     latest = rdp.latest_session_row(user_id)
-    agent = agent_tokens.token_for_session(int(session["id"])) if session else None
+    # Runner diikat ke sesi RDP tempat ia berjalan. Bila sesi aktif tidak
+    # ada, kartu Runner tetap menampilkan token sesi TERAKHIR (status
+    # disconnected/revoked yang jujur) — bukan "belum terpasang" semu —
+    # dengan penanda session_active agar UI bisa menjelaskannya.
+    agent_session = session if session is not None else latest
+    agent = agent_tokens.token_for_session(int(agent_session["id"])) if agent_session else None
     agent_state, agent_state_label = _agent_state(agent)
+    rdp_state, rdp_state_label, rdp_reason = _rdp_state(latest, session)
     started_dt = db.parse_iso(config["bot_started_at"])
     uptime = None
     if config["bot_status"] == "running" and started_dt:
@@ -320,8 +475,26 @@ def _status_payload(user) -> dict[str, Any]:
     _ensure_local_project(user_id)
     file_count, total_bytes = _current_size(user_id)
     commands = db.query_all(
-        "SELECT id, type, status, error, created_at, completed_at FROM bot_commands WHERE user_id = ? ORDER BY id DESC LIMIT 10",
+        "SELECT id, session_id, type, status, error, created_at, completed_at FROM bot_commands WHERE user_id = ? ORDER BY id DESC LIMIT 10",
         (user_id,),
+    )
+    # "Preparing" hanya dari command sesi yang sedang aktif — command sesi
+    # lama tidak boleh mengunci tombol selamanya (lihat reaper di atas).
+    active_command = None
+    if session is not None:
+        for command in commands:
+            if int(command["session_id"]) == int(session["id"]) and command["status"] in {"pending", "delivered"}:
+                active_command = command
+                break
+    controls = _bot_controls(
+        session=session,
+        agent=agent
+        if (session is not None and agent is not None and int(agent["session_id"]) == int(session["id"]))
+        else None,
+        bot_status=config["bot_status"],
+        preparing=active_command is not None,
+        preparing_type=str(active_command["type"]) if active_command else None,
+        rdp_reason=rdp_reason,
     )
     persistent = rdp.persistent_payload(user_id)
     return {
@@ -347,14 +520,37 @@ def _status_payload(user) -> dict[str, Any]:
             "last_seen_at": agent["last_seen_at"] if agent else None,
             "hostname": agent["hostname"] if agent else None,
             "version": agent["agent_version"] if agent else None,
+            "session_id": int(agent["session_id"]) if agent else None,
+            "session_active": bool(
+                session is not None and agent is not None and int(agent["session_id"]) == int(session["id"])
+            ),
+            "token_status": agent["status"] if agent else None,
+            "instance_id": (
+                agent["instance_id"][:12] if agent and "instance_id" in agent.keys() and agent["instance_id"] else None
+            ),
         },
+        "rdp": {
+            "state": rdp_state,
+            "state_label": rdp_state_label,
+            "reason": rdp_reason,
+            "active": bool(session),
+            "id": int(session["id"]) if session else (int(latest["id"]) if latest else None),
+            "expires_at": latest["expires_at"] if latest else None,
+            "connection_ready": bool(session["connection_ready"]) if session else False,
+        },
+        "controls": controls,
         "session": {
             "active": bool(session),
             "id": int(session["id"]) if session else None,
+            "state": rdp_state,
+            "state_label": rdp_state_label,
+            "reason": rdp_reason,
+            "expires_at": latest["expires_at"] if latest else None,
+            "connection_ready": bool(session["connection_ready"]) if session else False,
             "connection_mode": rdp.gateway.normalize_mode(rdp._col(latest, "connection_mode", "tailscale"), "tailscale")
             if latest
             else None,
-            "status_label": rdp._status_label(session, True) if session else None,
+            "status_label": rdp._status_label(session, True) if session else rdp_state_label,
         },
         "persistent_enabled": bool(persistent["enabled"]),
         "project": {"file_count": file_count, "total_bytes": total_bytes},
@@ -439,8 +635,10 @@ def api_bot_command():
         raise rdp.ConfigError("Perintah bot tidak valid.")
     user_id = int(g.user["id"])
     session = _active_session(user_id)
+    _reap_stale_bot_commands(user_id, int(session["id"]) if session else None)
     if session is None:
-        raise rdp.ConfigError("RDP belum aktif. Jalankan RDP terlebih dahulu dari halaman Kontrol RDP.")
+        _state, _label, reason = _rdp_state(rdp.latest_session_row(user_id), None)
+        raise rdp.ConfigError(f"RDP belum aktif. {reason}")
     agent = agent_tokens.token_for_session(int(session["id"]))
     if agent is None or agent["status"] != "active":
         raise rdp.ConfigError("Kocheng Runner belum terpasang pada sesi ini. Tunggu agent online lalu coba lagi.")
@@ -478,8 +676,29 @@ def api_bot_command():
                     "message": f"Perintah {sibling['type']} sedang diproses; permintaan {ctype} tidak dibuat duplikat.",
                 }
             )
+    # Guard status bot nyata (setelah dedup antrean di atas): cegah Start
+    # ganda saat bot sudah hidup dan Restart/Stop tanpa proses.
+    _config_now = _ensure_bot_config(user_id)
+    _bot_now = _config_now["bot_status"]
+    if ctype == "start" and _bot_now in {"running", "starting", "restarting", "stopping"}:
+        return jsonify(
+            {
+                "ok": False,
+                "error": f"Bot sudah berjalan atau sedang dipersiapkan (status: {_bot_now}); Start ganda dicegah.",
+            }
+        ), 409
+    if ctype == "restart" and _bot_now not in {"running", "crashed", "error"}:
+        return jsonify(
+            {
+                "ok": False,
+                "error": f"Restart tersedia setelah bot pernah berjalan (status saat ini: {_bot_now}). Gunakan Start Bot untuk menjalankan pertama kali.",
+            }
+        ), 409
+    if ctype == "stop" and _bot_now not in {"running", "starting"}:
+        return jsonify(
+            {"ok": False, "error": f"Bot tidak sedang berjalan (status: {_bot_now}); tidak ada yang perlu dihentikan."}
+        ), 409
     if ctype in {"start", "restart"}:
-        _ensure_bot_config(user_id)
         status = "starting" if ctype == "start" else "restarting"
         db.execute(
             "UPDATE bot_configs SET bot_status = ?, bot_error = NULL, updated_at = ? WHERE user_id = ?",
@@ -512,12 +731,36 @@ def api_bot_logs():
     except (TypeError, ValueError):
         since_id = 0
     limit = min(500, max(1, int(request.args.get("limit", 200) or 200)))
-    rows = db.query_all(
-        "SELECT id, ts, stream, line, created_at FROM bot_logs WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
-        (user_id, since_id, limit),
+    # Filter sesi opsional: tanpa filter, log sesi-sesi RDP lama tercampur
+    # di Console sesi baru dan tampak seperti Runner restart berulang.
+    try:
+        session_filter = int(request.args.get("session_id") or 0)
+    except (TypeError, ValueError):
+        session_filter = 0
+    if session_filter > 0:
+        rows = db.query_all(
+            "SELECT id, session_id, ts, stream, line, created_at FROM bot_logs "
+            "WHERE user_id = ? AND id > ? AND session_id = ? ORDER BY id ASC LIMIT ?",
+            (user_id, since_id, session_filter, limit),
+        )
+        latest = db.query_one(
+            "SELECT COALESCE(MAX(id), 0) AS m FROM bot_logs WHERE user_id = ? AND session_id = ?",
+            (user_id, session_filter),
+        )
+    else:
+        rows = db.query_all(
+            "SELECT id, session_id, ts, stream, line, created_at FROM bot_logs WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
+            (user_id, since_id, limit),
+        )
+        latest = db.query_one("SELECT COALESCE(MAX(id), 0) AS m FROM bot_logs WHERE user_id = ?", (user_id,))
+    return jsonify(
+        {
+            "ok": True,
+            "lines": [dict(r) for r in rows],
+            "latest_id": int(latest["m"]),
+            "session_id": session_filter or None,
+        }
     )
-    latest = db.query_one("SELECT COALESCE(MAX(id), 0) AS m FROM bot_logs WHERE user_id = ?", (user_id,))
-    return jsonify({"ok": True, "lines": [dict(r) for r in rows], "latest_id": int(latest["m"])})
 
 
 # ---------------------------------------------------------------------------
@@ -810,6 +1053,24 @@ def _agent_auth():
     expires = db.parse_iso(row["session_expires_at"])
     if expires and expires <= db.utcnow():
         return None
+    # Runner hanya sah selama sesi RDP-nya hidup. Sesi yang sudah
+    # completed/cancelled/expired menolak token-nya walau expires_at sesi
+    # belum lewat — command untuk sesi mati tidak boleh dieksekusi.
+    session_status = row["session_status"]
+    if session_status not in (rdp.ACTIVE_RUN_STATUSES | {rdp.PROVISIONING_STATUS}):
+        return None
+    # Instance identity persisten Runner (header pada semua request agent):
+    # simpan instance terakhir agar dashboard bisa membedakan restart
+    # proses dari instance baru yang sesungguhnya.
+    instance_id = (request.headers.get("X-Agent-Instance-Id", "") or "")[:64] or None
+    if instance_id:
+        try:
+            db.execute(
+                "UPDATE bot_agent_tokens SET instance_id = ? WHERE id = ?",
+                (instance_id, int(row["id"])),
+            )
+        except Exception:
+            pass  # DB belum termigrasi: heartbeat tetap jalan tanpa instance
     return row
 
 
@@ -830,16 +1091,30 @@ def agent_register():
     if row is None:
         return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
     data = request.get_json(silent=True) or {}
-    db.execute(
-        "UPDATE bot_agent_tokens SET last_seen_at = ?, hostname = ?, run_id = ?, agent_version = ? WHERE id = ?",
-        (
-            db.iso(),
-            str(data.get("hostname") or "")[:120] or None,
-            str(data.get("run_id") or "")[:64] or None,
-            str(data.get("agent_version") or "")[:32] or None,
-            int(row["id"]),
-        ),
-    )
+    instance_id = str(data.get("instance_id") or "")[:64] or None
+    try:
+        db.execute(
+            "UPDATE bot_agent_tokens SET last_seen_at = ?, hostname = ?, run_id = ?, agent_version = ?, instance_id = COALESCE(?, instance_id) WHERE id = ?",
+            (
+                db.iso(),
+                str(data.get("hostname") or "")[:120] or None,
+                str(data.get("run_id") or "")[:64] or None,
+                str(data.get("agent_version") or "")[:32] or None,
+                instance_id,
+                int(row["id"]),
+            ),
+        )
+    except Exception:
+        db.execute(
+            "UPDATE bot_agent_tokens SET last_seen_at = ?, hostname = ?, run_id = ?, agent_version = ? WHERE id = ?",
+            (
+                db.iso(),
+                str(data.get("hostname") or "")[:120] or None,
+                str(data.get("run_id") or "")[:64] or None,
+                str(data.get("agent_version") or "")[:32] or None,
+                int(row["id"]),
+            ),
+        )
     return jsonify(
         {"ok": True, "session_id": int(row["session_id"]), "config": _agent_config_payload(int(row["user_id"]))}
     )

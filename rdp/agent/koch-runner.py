@@ -20,10 +20,11 @@ import threading
 import time
 import urllib.error
 import urllib.request
+import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-AGENT_VERSION = "1.3.0"
+AGENT_VERSION = "1.4.0"
 NODE_ENTRY_CANDIDATES = ("index.js", "server.js", "app.js", "main.js", "bot.js")
 PYTHON_ENTRY_CANDIDATES = ("main.py", "app.py", "bot.py", "run.py")
 
@@ -157,14 +158,17 @@ def deps_manifest_hash(project_dir: Path, runtime: str) -> str:
 
 
 class PanelClient:
-    def __init__(self, base_url: str, token: str):
+    def __init__(self, base_url: str, token: str, instance_id: str = ""):
         self.base = base_url.rstrip("/")
         self.token = token
+        self.instance_id = instance_id or ""
 
     def call(self, method: str, path: str, payload: dict | None = None, timeout: float = 20):
         data = json.dumps(payload).encode("utf-8") if payload is not None else None
         request = urllib.request.Request(f"{self.base}{path}", data=data, method=method)
         request.add_header("X-Agent-Token", self.token)
+        if self.instance_id:
+            request.add_header("X-Agent-Instance-Id", self.instance_id)
         if data is not None:
             request.add_header("Content-Type", "application/json")
         try:
@@ -196,6 +200,8 @@ class PanelClient:
 
         request = urllib.request.Request(f"{self.base}/api/agent3/project/file?path={quote(path)}")
         request.add_header("X-Agent-Token", self.token)
+        if self.instance_id:
+            request.add_header("X-Agent-Instance-Id", self.instance_id)
         digest = hashlib.sha256()
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -217,6 +223,8 @@ class PanelClient:
         """Unduh satu arsip besar secara streaming dengan progres."""
         request = urllib.request.Request(f"{self.base}{url_path}")
         request.add_header("X-Agent-Token", self.token)
+        if self.instance_id:
+            request.add_header("X-Agent-Instance-Id", self.instance_id)
         dest.parent.mkdir(parents=True, exist_ok=True)
         try:
             response_ctx = urllib.request.urlopen(request, timeout=600)
@@ -239,10 +247,39 @@ class PanelClient:
                     on_progress(done, total)
 
 
+def _load_or_create_instance_id(config_dir: Path) -> str:
+    """Instance id stabil per instalasi Runner di VM ini.
+
+    Dibuat sekali lalu disimpan di config_dir; restart proses memakai id
+    yang sama, jadi panel dapat membedakan "instance lama reconnect"
+    dari "instance baru". Diatur sebelum PanelClient agar semua request
+    (register/poll/events/download) membawa identitas yang sama.
+    """
+    path = config_dir / "instance-id"
+    try:
+        existing = path.read_text(encoding="utf-8").strip()
+        if 8 <= len(existing) <= 64:
+            return existing
+    except OSError:
+        pass
+    new_id = uuid.uuid4().hex
+    try:
+        config_dir.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_suffix(".tmp")
+        tmp.write_text(new_id, encoding="utf-8")
+        tmp.replace(path)
+    except OSError:
+        pass
+    return new_id
+
+
 class KochRunner:
     def __init__(self, config: dict):
         self.config = config
-        self.panel = PanelClient(config["panel_url"], config["token"])
+        self.instance_id = _load_or_create_instance_id(Path(config.get("config_dir") or "."))
+        self.panel = PanelClient(config["panel_url"], config["token"], instance_id=self.instance_id)
+        self._auth_fatal = False
+        self._command_thread: threading.Thread | None = None
         self.project_dir = Path(config.get("project_dir") or r"C:\KochengsdexData\bot-project")
         self.repo_root = Path(config.get("repo_root") or "")
         self.run_id = str(config.get("run_id") or os.environ.get("GITHUB_RUN_ID") or "")
@@ -314,6 +351,7 @@ class KochRunner:
         try:
             payload = {
                 "version": AGENT_VERSION,
+                "instance_id": self.instance_id,
                 "connected": True,
                 "bot_status": self._bot_status,
                 "bot_pid": self._bot_proc.pid if self._bot_proc and self._bot_proc.poll() is None else None,
@@ -332,7 +370,9 @@ class KochRunner:
         """Kirim log+status+heartbeat. False bila token ditolak (401)."""
         try:
             result = self.panel.call401_as_none(
-                "POST", "/api/agent3/events", {"logs": self._drain_logs(), "status": self._status_block()}
+                "POST",
+                "/api/agent3/events",
+                {"instance_id": self.instance_id, "logs": self._drain_logs(), "status": self._status_block()},
             )
         except Exception:
             return True
@@ -344,12 +384,22 @@ class KochRunner:
         while not self._shutdown.is_set():
             if not self._flush_events():
                 self.emit("Panel menolak token agent (401); menghentikan agent.")
+                self._auth_fatal = True
                 self._shutdown.set()
                 return
             self._shutdown.wait(3)
 
     # -- subprocess helpers --------------------------------------------------
     def _run_stream(self, cmd: list[str], cwd: Path, timeout: float = 900) -> int:
+        """Jalankan perintah dengan output streaming DAN deadline nyata.
+
+        Deadline tidak boleh hanya diperiksa saat ada baris output: proses
+        yang diam (mis. transfer menggantung tanpa output) harus tetap
+        di-kill saat timeout tercapai. Reader dipindah ke thread dengan
+        queue; loop utama menunggu dengan timeout singkat.
+        """
+        import queue as _queue
+
         self.emit("$ " + " ".join(cmd))
         proc = subprocess.Popen(
             cmd,
@@ -361,14 +411,46 @@ class KochRunner:
             errors="replace",
             bufsize=1,
         )
-        deadline = time.time() + timeout
-        assert proc.stdout is not None
-        for line in proc.stdout:
-            self.emit(line.rstrip("\n"), "stdout")
-            if time.time() > deadline:
-                proc.kill()
+        lines: _queue.Queue[str | None] = _queue.Queue()
+
+        def _reader() -> None:
+            try:
+                assert proc.stdout is not None
+                for line in proc.stdout:
+                    lines.put(line)
+            except Exception:
+                pass
+            finally:
+                lines.put(None)
+
+        threading.Thread(target=_reader, daemon=True).start()
+        deadline = time.monotonic() + timeout
+        while True:
+            if time.monotonic() > deadline:
+                try:
+                    proc.kill()
+                except Exception:
+                    pass
+                try:
+                    proc.wait(timeout=10)
+                except Exception:
+                    pass
                 raise TimeoutError(f"Perintah timeout setelah {int(timeout)} detik: {' '.join(cmd[:2])}")
-        return proc.wait()
+            try:
+                item = lines.get(timeout=1)
+            except _queue.Empty:
+                if proc.poll() is not None:
+                    # Proses selesai; reader akan mengirim None sebentar.
+                    try:
+                        item = lines.get(timeout=2)
+                    except _queue.Empty:
+                        break
+                else:
+                    continue
+            if item is None:
+                break
+            self.emit(item.rstrip("\n"), "stdout")
+        return proc.wait(timeout=30)
 
     def _which(self, name: str) -> str | None:
         found = shutil.which(name)
@@ -440,12 +522,20 @@ class KochRunner:
                             last_pct[0] = pct
                             self.emit(f"Transfer project: {pct}% ({done / 1048576:.1f}/{total_bytes / 1048576:.1f} MB)")
 
-                self.panel.download_to(
-                    "/api/agent3/project/archive",
-                    zip_path,
-                    on_progress=_progress,
-                    should_abort=lambda: self.stop_file.is_file() or self._shutdown.is_set(),
-                )
+                for attempt in range(2):
+                    try:
+                        self.panel.download_to(
+                            "/api/agent3/project/archive",
+                            zip_path,
+                            on_progress=_progress,
+                            should_abort=lambda: self.stop_file.is_file() or self._shutdown.is_set(),
+                        )
+                        break
+                    except PanelHttpError as exc:
+                        if exc.status == 404 or attempt == 1 or not (exc.status == 0 or exc.status >= 500):
+                            raise
+                        self.emit(f"Unduhan arsip gagal (percobaan {attempt + 1}/2): {exc}; mencoba lagi...", "stderr")
+                        self._shutdown.wait(3)
                 self.emit("File project berhasil diterima.")
                 self.emit("Mengekstrak arsip project...")
                 with _zipfile.ZipFile(zip_path) as archive:
@@ -772,8 +862,17 @@ class KochRunner:
         self.ensure_deps(runtime, base)
         self.emit("Menjalankan bot...")
         self.start_bot(cmd, runtime, " ".join(cmd[:2]), cwd=base)
-        if self.bot_running():
-            self.emit("Bot berhasil berjalan.")
+        # Verifikasi nyata: beri proses sesaat untuk crash awal (import
+        # error, entry salah) sebelum menyatakan sukses ke panel. Tanpa
+        # jeda ini result 'completed' dikirim lalu watcher menandai
+        # crashed beberapa saat kemudian — UI sempat berbohong "berhasil".
+        self._shutdown.wait(2)
+        if not self.bot_running():
+            raise RuntimeError(
+                f"Bot berhenti segera setelah dijalankan (exit code {self._bot_exit_code}). "
+                "Lihat baris Console tepat sebelum kegagalan ini untuk penyebabnya."
+            )
+        self.emit("Bot berhasil berjalan.")
         return True, None
 
     def run_command(self, command: dict, config: dict) -> None:
@@ -816,6 +915,23 @@ class KochRunner:
             pass
         self._flush_events()
 
+    def _command_worker(self, commands: list[dict], config: dict) -> None:
+        """Eksekusi command yang sudah di-deliver panel secara sekuensial.
+
+        Berjalan di thread tersendiri agar loop utama berhenti mem-poll
+        command baru selama deploy/install berjalan: panel tidak menandai
+        command berikutnya 'delivered' selagi Runner sibuk, dan heartbeat
+        (flusher thread) tetap mengalir selama transfer panjang.
+        """
+        for command in commands:
+            if self._shutdown.is_set():
+                break
+            self.run_command(command, config)
+
+    def _command_busy(self) -> bool:
+        thread = self._command_thread
+        return thread is not None and thread.is_alive()
+
     # -- main loop ----------------------------------------------------------------
     def request_shutdown(self, *_args) -> None:
         self._shutdown.set()
@@ -828,16 +944,37 @@ class KochRunner:
                     signal.signal(sig, self.request_shutdown)
                 except Exception:
                     pass
-        self.emit("Kocheng Runner starting...")
+        short_instance = self.instance_id[:8] if self.instance_id else "-"
+        self.emit(f"Kocheng Runner starting... (instance {short_instance}, pid {os.getpid()})")
         registered = None
         for attempt in range(12):
             try:
                 registered = self.panel.call(
                     "POST",
                     "/api/agent3/register",
-                    {"hostname": socket.gethostname(), "run_id": self.run_id, "agent_version": AGENT_VERSION},
+                    {
+                        "hostname": socket.gethostname(),
+                        "run_id": self.run_id,
+                        "agent_version": AGENT_VERSION,
+                        "instance_id": self.instance_id,
+                    },
                 )
                 break
+            except PanelHttpError as exc:
+                if exc.status == 401:
+                    # Token ditolak (sesi berakhir/dicabut): retry tidak
+                    # akan pernah berhasil — keluar cepat dengan kode
+                    # khusus agar supervisor me-backoff, bukan loop
+                    # registrasi percobaan demi percobaan tanpa henti.
+                    self.emit(
+                        "Registrasi agent ditolak panel (401): token sesi tidak valid/berakhir; agent berhenti.",
+                        "stderr",
+                    )
+                    self._auth_fatal = True
+                    return 3
+                self.emit(f"Registrasi agent gagal (percobaan {attempt + 1}): {exc}", "stderr")
+                if self._shutdown.wait(5):
+                    return 0
             except Exception as exc:
                 self.emit(f"Registrasi agent gagal (percobaan {attempt + 1}): {exc}", "stderr")
                 if self._shutdown.wait(5):
@@ -847,7 +984,7 @@ class KochRunner:
             return 1
         config = (registered or {}).get("config") or {}
         self._session_id = (registered or {}).get("session_id")
-        self.emit("Kocheng Runner connected.")
+        self.emit(f"Kocheng Runner connected. (instance {short_instance}, pid {os.getpid()})")
         flusher = threading.Thread(target=self.flusher_loop, daemon=True)
         flusher.start()
         backoff = 3
@@ -856,6 +993,12 @@ class KochRunner:
                 self._exit_reason = "stop file dari setup sesi"
                 self.emit("Stop file detected; shutting down.")
                 break
+            if self._command_busy():
+                # Jangan ambil command baru (panel menandainya delivered
+                # saat diambil) selagi worker mengeksekusi yang lama.
+                # Heartbeat tetap hidup lewat flusher thread.
+                self._shutdown.wait(3)
+                continue
             try:
                 result = self.panel.call401_as_none("GET", "/api/agent3/poll")
                 backoff = 3
@@ -868,14 +1011,22 @@ class KochRunner:
                 continue
             if result is None:
                 self._exit_reason = "token agent ditolak panel (401)"
+                self._auth_fatal = True
                 self.emit("Token agent ditolak panel (401); agent berhenti.")
                 break
             config = result.get("config") or config
-            for command in result.get("commands") or []:
-                self.run_command(command, config)
-                if self._shutdown.is_set():
-                    break
-            if not self._auto_start_done and config.get("auto_start") and not self.bot_running():
+            commands = result.get("commands") or []
+            if commands and not self._command_busy():
+                # Worker thread mengeksekusi berurutan; loop utama tidak
+                # mem-poll command baru selagi sibuk (panel menandai
+                # delivered hanya saat benar-benar diambil di sini).
+                self._command_thread = threading.Thread(
+                    target=self._command_worker, args=(list(commands), dict(config)), daemon=True
+                )
+                self._command_thread.start()
+            elif commands:
+                self.emit("Runner masih sibuk dengan perintah sebelumnya; command baru ditunda sampai worker selesai.", "stderr")
+            if not self._auto_start_done and config.get("auto_start") and not self.bot_running() and not self._command_busy():
                 self._auto_start_done = True
                 self.emit("Auto Start aktif: menjalankan bot...")
                 ok, error = True, None
@@ -891,7 +1042,9 @@ class KochRunner:
         self.emit(f"Kocheng Runner berhenti: {self._exit_reason}.")
         self.stop_bot()
         self._flush_events()
-        return 0
+        # Kode 3 = auth fatal (token ditolak): supervisor menahan restart
+        # jauh lebih lama daripada crash biasa agar tidak berputar cepat.
+        return 3 if self._auth_fatal else 0
 
 
 def _pid_alive(pid: int) -> bool:

@@ -9,6 +9,8 @@
     path: "",
     sinceId: 0,
     paused: false,
+    sending: false,
+    sessionId: null,
     tracked: new Map(),
     statusTimer: null,
     logTimer: null,
@@ -45,6 +47,18 @@
 
   function renderStatus(data) {
     const bot = data.bot || {};
+    // Ganti sesi RDP: kosongkan console + reset cursor log agar log sesi
+    // lama tidak tercampur dan tampak seperti Runner restart berulang.
+    const currentSessionId = data.session?.id ?? null;
+    if (state.sessionId !== null && currentSessionId !== state.sessionId) {
+      if (el.console) el.console.innerHTML = "";
+      state.sinceId = 0;
+      setText("[data-console-meta]", "Sesi RDP berganti. Menunggu log Kocheng Runner pada sesi ini…");
+    }
+    state.sessionId = currentSessionId;
+    if (state.sinceId === 0 && currentSessionId !== null && el.console && !el.console.children.length) {
+      loadLogs();
+    }
     setText("[data-bot-status-label]", String(bot.status || "offline").toUpperCase());
     setText("[data-bot-state]", String(bot.status || "offline").toUpperCase());
     const badge = document.querySelector("[data-bot-state-badge]");
@@ -55,16 +69,26 @@
     setText("[data-bot-error]", bot.error || "");
     setText("[data-agent-state]", data.agent?.state_label || (data.agent?.online ? "Kocheng Runner online" : "Kocheng Runner terputus"));
     const ab = document.querySelector("[data-agent-badge]");
-    if (ab) { ab.dataset.tone = data.agent?.online ? "ok" : "idle"; ab.textContent = data.agent?.hostname || "—"; }
-    setText("[data-agent-detail]", data.agent?.online ? "Agent terhubung dari sesi RDP aktif." : `Heartbeat terakhir: ${data.agent?.last_seen_at ? fmtTime(data.agent.last_seen_at) : "belum pernah"}.`);
+    if (ab) { ab.dataset.tone = data.agent?.online && data.agent?.session_active !== false ? "ok" : "idle"; ab.textContent = data.agent?.hostname || "—"; }
+    if (data.agent?.online && data.agent?.session_active) {
+      setText("[data-agent-detail]", "Agent terhubung dari sesi RDP aktif.");
+    } else if (data.agent?.online && data.agent?.session_active === false) {
+      setText("[data-agent-detail]", `Runner terakhir terhubung pada sesi RDP sebelumnya (sesi #${data.agent.session_id ?? "—"}), bukan sesi aktif saat ini. Heartbeat terakhir: ${data.agent?.last_seen_at ? fmtTime(data.agent.last_seen_at) : "—"}.`);
+    } else {
+      setText("[data-agent-detail]", `Heartbeat terakhir: ${data.agent?.last_seen_at ? fmtTime(data.agent.last_seen_at) : "belum pernah"}.`);
+    }
     setText("[data-bot-project]", `${data.project?.file_count ?? 0} file`);
     setText("[data-bot-runtime]", data.runtime || "auto");
     setText("[data-bot-entry]", data.entry_point || "otomatis");
     setText("[data-bot-cpu]", bot.cpu_percent != null ? `${Number(bot.cpu_percent).toFixed(1)} %` : "—");
     setText("[data-bot-mem]", bot.mem_mb != null ? `${Number(bot.mem_mb).toFixed(1)} MB` : "—");
     show(document.querySelector("[data-bot-rdp-warning]"), !data.session?.active);
+    const warnEl = document.querySelector("[data-bot-rdp-warning]");
+    if (warnEl && !data.session?.active && (data.session?.reason || data.rdp?.reason)) {
+      warnEl.textContent = data.session?.reason || data.rdp?.reason;
+    }
     const sb = document.querySelector("[data-bot-session-badge]");
-    if (sb) sb.textContent = data.session?.active ? `RDP aktif · ${data.session.connection_mode || ""}` : "RDP nonaktif";
+    if (sb) sb.textContent = data.session?.active ? `RDP aktif · ${data.session.connection_mode || ""}` : (data.session?.state_label || data.rdp?.state_label || "RDP nonaktif");
 
     // Notifikasi hasil perintah hanya setelah backend/agent melaporkan selesai.
     const successText = { start: "Bot berhasil dijalankan.", restart: "Bot berhasil di-restart.", stop: "Bot berhasil dihentikan.", deploy: "Project berhasil disiapkan di RDP." };
@@ -82,19 +106,38 @@
       }
     }
 
-    // Kondisi tombol mengikuti status nyata; selama penyiapan semua dinonaktifkan.
-    const preparing = (data.commands || []).some((c) => ["pending", "delivered"].includes(c.status));
+    // Kondisi tombol mengikuti `controls` backend (dihitung dari sesi,
+    // Runner, dan status bot yang sebenarnya) — bukan tebakan frontend.
+    // Fallback lokal hanya bila payload lama tanpa controls.
+    const controls = data.controls || null;
+    const preparing = controls
+      ? Boolean(controls.preparing)
+      : (data.commands || []).some(
+          (c) => ["pending", "delivered"].includes(c.status) && (data.session?.id == null || c.session_id === data.session.id),
+        );
     if (preparing) setText("[data-bot-state]", "PREPARING");
+    const reasons = [];
     document.querySelectorAll("[data-bot-command]").forEach((btn) => {
       const t = btn.dataset.botCommand;
-      let disabled = preparing;
-      if (!preparing) {
-        if (t === "start") disabled = ["running", "starting", "restarting", "stopping"].includes(bot.status);
-        else if (t === "stop") disabled = !["running", "starting"].includes(bot.status);
-        else if (t === "restart") disabled = !["running", "crashed", "error"].includes(bot.status);
+      let disabled;
+      let reason = "";
+      if (controls && controls[t]) {
+        disabled = !controls[t].enabled;
+        reason = controls[t].reason || "";
+      } else if (preparing) {
+        disabled = true;
+        reason = "Perintah bot sedang diproses Kocheng Runner. Tunggu selesai atau lihat Console.";
+      } else if (t === "start") {
+        disabled = ["running", "starting", "restarting", "stopping"].includes(bot.status);
+      } else if (t === "stop") {
+        disabled = !["running", "starting"].includes(bot.status);
+      } else {
+        disabled = !["running", "crashed", "error"].includes(bot.status);
       }
-      btn.disabled = disabled;
+      btn.disabled = disabled || state.sending;
+      if (disabled && reason && !reasons.includes(reason)) reasons.push(reason);
     });
+    setText("[data-bot-command-reason]", reasons.join(" "));
   }
 
   async function loadStatus() {
@@ -119,7 +162,8 @@
 
   async function loadLogs() {
     try {
-      const data = await api(`/api/bot/logs?since_id=${state.sinceId}&limit=300`);
+      const sessionParam = state.sessionId ? `&session_id=${state.sessionId}` : "";
+      const data = await api(`/api/bot/logs?since_id=${state.sinceId}&limit=300${sessionParam}`);
       state.sinceId = data.latest_id || state.sinceId;
       const lines = data.lines || [];
       // Pause hanya menghentikan auto-scroll (appendLine memeriksa checkbox),
@@ -278,6 +322,7 @@
   }
 
   async function sendCommand(type, button) {
+    if (state.sending) return; // satu request perintah dalam satu waktu
     if (type === "stop" || type === "restart") {
       const ok = await confirmAction({
         title: type === "stop" ? "Stop bot?" : "Restart bot?",
@@ -287,6 +332,7 @@
       if (!ok) return;
     }
     const original = button?.innerHTML || "";
+    state.sending = true;
     if (button) { button.disabled = true; button.textContent = "Mengirim…"; }
     try {
       const data = await api("/api/bot/command", { method: "POST", body: { type } });
@@ -298,7 +344,9 @@
       setText("[data-bot-command-status]", e.message || "Perintah gagal.");
       toast(e.message || "Perintah gagal.", "error");
     } finally {
+      state.sending = false;
       if (button) { button.disabled = false; button.innerHTML = original; }
+      loadStatus(); // renderStatus menentukan disabled akhir dari controls backend
     }
   }
 
@@ -356,8 +404,8 @@
   }
 
   loadFiles("");
-  loadStatus();
-  loadLogs();
+  // Status dulu agar sessionId terisi sebelum log dimuat terfilter per sesi.
+  loadStatus().then(() => loadLogs());
   state.statusTimer = window.setInterval(loadStatus, 5000);
   state.logTimer = window.setInterval(loadLogs, 3000);
   document.addEventListener("visibilitychange", () => {

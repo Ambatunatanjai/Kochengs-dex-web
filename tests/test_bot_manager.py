@@ -281,6 +281,159 @@ def test_bot_command_requires_active_session(app, client, fake_github):
     assert "RDP belum aktif" in denied.get_json()["error"]
 
 
+def _start_session_and_agent(app, client, fake_github, csrf):
+    started = client.post("/api/start", json={"duration_minutes": 60}, headers={"X-CSRF-Token": csrf})
+    assert started.status_code == 202, started.get_json()
+    session = started.get_json()["session"]
+    token = fake_github.secrets[FULL]["BOT_AGENT_TOKEN"]
+    reg = client.post(
+        "/api/agent3/register",
+        json={"hostname": "runner-1", "run_id": "999", "agent_version": "1.4.0", "instance_id": "inst-uji-1234"},
+        headers={"X-Agent-Token": token},
+    )
+    assert reg.status_code == 200, reg.get_json()
+    return session, token
+
+
+def test_stale_pending_command_from_ended_session_is_reaped(app, client, fake_github, bot_store):
+    """Command pending sesi lama tidak boleh mengunci UI selamanya.
+
+    Regresi produksi: command pending/delivered dari sesi RDP yang sudah
+    berakhir membuat frontend menampilkan PREPARING permanen dan semua
+    tombol mati. Payload status harus menandainya failed (reaper) dan
+    controls.preparing kembali False dengan alasan RDP yang jelas.
+    """
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    session, _token = _start_session_and_agent(app, client, fake_github, csrf)
+
+    queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    assert queued.status_code == 202, queued.get_json()
+    command_id = queued.get_json()["command_id"]
+
+    # Sesi berakhir (kedaluwarsa) sebelum Runner mengambil perintah.
+    with app.app_context():
+        db.execute(
+            "UPDATE rdp_sessions SET status = 'expired', phase = 'expired', expires_at = '2020-01-01T00:00:00+00:00' WHERE id = ?",
+            (int(session["id"]),),
+        )
+
+    status = client.get("/api/bot/status").get_json()
+    assert status["session"]["active"] is False
+    assert status["rdp"]["state"] == "expired"
+    assert status["controls"]["preparing"] is False
+    assert status["controls"]["start"]["enabled"] is False
+    assert "kedaluwarsa" in status["controls"]["start"]["reason"].lower()
+    with app.app_context():
+        row = db.query_one("SELECT status, error FROM bot_commands WHERE id = ?", (command_id,))
+        assert row["status"] == "failed"
+        assert "tidak aktif" in row["error"]
+
+
+def test_controls_follow_runner_and_bot_state(app, client, fake_github, bot_store):
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+
+    # Runner online + bot belum jalan: Start aktif, Stop/Restart tidak.
+    status = client.get("/api/bot/status").get_json()
+    assert status["agent"]["online"] is True
+    assert status["agent"]["instance_id"] == "inst-uji-1234"[:12]
+    assert status["controls"]["preparing"] is False
+    assert status["controls"]["start"]["enabled"] is True
+    assert status["controls"]["stop"]["enabled"] is False
+    assert status["controls"]["restart"]["enabled"] is False
+
+    queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    assert queued.status_code == 202, queued.get_json()
+    command_id = queued.get_json()["command_id"]
+    status = client.get("/api/bot/status").get_json()
+    assert status["controls"]["preparing"] is True
+
+    poll = client.get("/api/agent3/poll", headers={"X-Agent-Token": token}).get_json()
+    assert poll["commands"] == [{"id": command_id, "type": "start"}]
+    done = client.post(
+        "/api/agent3/result",
+        json={"command_id": command_id, "ok": True, "status": {"bot_status": "running", "pid": 4242}},
+        headers={"X-Agent-Token": token},
+    )
+    assert done.status_code == 200
+
+    # Bot terverifikasi berjalan: Start dicegah backend, Stop/Restart aktif.
+    status = client.get("/api/bot/status").get_json()
+    assert status["bot"]["status"] == "running"
+    assert status["controls"]["start"]["enabled"] is False
+    assert "sudah berjalan" in status["controls"]["start"]["reason"].lower()
+    assert status["controls"]["stop"]["enabled"] is True
+    assert status["controls"]["restart"]["enabled"] is True
+
+    duplicate = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    assert duplicate.status_code == 409, duplicate.get_json()
+    assert "sudah berjalan" in duplicate.get_json()["error"].lower()
+
+
+def test_agent_auth_rejects_terminal_session(app, client, fake_github, bot_store):
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    with app.app_context():
+        db.execute(
+            "UPDATE rdp_sessions SET status = 'completed', phase = 'finished' WHERE id = ?", (int(session["id"]),)
+        )
+    reg = client.post("/api/agent3/register", json={}, headers={"X-Agent-Token": token})
+    assert reg.status_code == 401
+
+
+def test_bot_logs_filter_by_session(app, client, fake_github, bot_store):
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    posted = client.post(
+        "/api/agent3/events",
+        json={"logs": [{"stream": "system", "line": "halo sesi ini"}], "status": {"bot_status": "offline"}},
+        headers={"X-Agent-Token": token},
+    )
+    assert posted.status_code == 200
+    current = client.get(f"/api/bot/logs?session_id={int(session['id'])}").get_json()
+    assert [line["line"] for line in current["lines"]] == ["halo sesi ini"]
+    assert current["lines"][0]["session_id"] == int(session["id"])
+    other = client.get("/api/bot/logs?session_id=999999").get_json()
+    assert other["lines"] == []
+
+
+def test_runner_instance_id_stable_and_stream_timeout(tmp_path):
+    import sys
+    import time
+
+    agent_path = Path(__file__).resolve().parent.parent / "rdp" / "agent" / "koch-runner.py"
+    module = SourceFileLoader("koch_runner", str(agent_path)).load_module()
+
+    def _make(config_dir):
+        return module.KochRunner(
+            {
+                "panel_url": "https://panel.contoh.test",
+                "token": "uji",
+                "config_dir": str(config_dir),
+                "project_dir": str(tmp_path / "proj"),
+            }
+        )
+
+    first = _make(tmp_path / "cfg")
+    second = _make(tmp_path / "cfg")
+    assert first.instance_id == second.instance_id and len(first.instance_id) >= 8
+    assert _make(tmp_path / "cfg-lain").instance_id != first.instance_id
+
+    # Proses tanpa output sama sekali tetap di-kill saat deadline tercapai.
+    started = time.monotonic()
+    with pytest.raises(TimeoutError):
+        first._run_stream([sys.executable, "-c", "import time; time.sleep(30)"], tmp_path, timeout=2)
+    assert time.monotonic() - started < 15
+
+
 def test_bot_config_validation(app, client, fake_github):
     user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)

@@ -259,7 +259,7 @@ def test_outdated_template_is_reuploaded_on_start(app, client, fake_github):
     files = fake_github.files[FULL_NAME]
     assert "Downloads" in files["scripts/setup.ps1"].decode()
     marker = _json.loads(files[".kochengsdex.json"])
-    assert marker["template_version"] == 9
+    assert marker["template_version"] == 10
     assert files["connection.json"] == b"sentinel-connection"
     assert files["persistent-data/downloads/test-persistent.txt"] == b"isi-file"
 
