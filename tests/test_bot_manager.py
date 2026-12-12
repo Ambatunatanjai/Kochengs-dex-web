@@ -341,6 +341,29 @@ def test_console_input_queued_to_agent_and_node_version_saved(app, client, fake_
     assert bad.status_code == 400
 
 
+def test_bot_logs_initial_load_returns_latest_not_install_snapshot(app, client, fake_github, bot_store):
+    """Refresh halaman (since_id=0) harus menampilkan log TERBARU, bukan
+    300 baris instalasi pertama yang diikuti lompatan cursor."""
+    user_id, csrf = login_client(app, client)
+    with app.app_context():
+        from web import db as _db
+
+        for i in range(350):
+            _db.execute(
+                "INSERT INTO bot_logs (user_id, session_id, ts, stream, line, created_at) VALUES (?, NULL, NULL, 'stdout', ?, ?)",
+                (user_id, f"baris-{i:04d}", _db.iso()),
+            )
+    first = client.get("/api/bot/logs?since_id=0&limit=300").get_json()
+    lines = first["lines"]
+    assert len(lines) == 300
+    assert lines[0]["line"] == "baris-0050"  # terbaru, bukan snapshot awal
+    assert lines[-1]["line"] == "baris-0349"
+    ids = [row["id"] for row in lines]
+    assert ids == sorted(ids)
+    nxt = client.get(f"/api/bot/logs?since_id={first['latest_id']}&limit=300").get_json()
+    assert nxt["lines"] == []
+
+
 def test_deps_progress_persisted_in_status_payload(app, client, fake_github, bot_store):
     """Progres instalasi harus pulih dari status persisten, bukan hanya log sesaat."""
     _configure_agent(app)
@@ -1103,6 +1126,27 @@ def test_packages_with_install_scripts_skips_optional_and_nodegyp_without_compil
     )
     monkeypatch.setattr(module, "_has_windows_compiler", lambda: False)
     assert runner._packages_with_install_scripts(proj) == ["normal-pkg"]
+
+
+def test_native_load_hints_name_package_node_and_support(tmp_path):
+    import shutil as _shutil
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    pkg = proj / "node_modules" / "@tensorflow" / "tfjs-node"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text(
+        json.dumps({"name": "@tensorflow/tfjs-node", "version": "4.22.0"}), encoding="utf-8"
+    )
+    node_exe = _shutil.which("node")
+    hints = runner._native_load_hints(
+        proj, node_exe, ["@tensorflow/tfjs-node: ERR_DLOPEN_FAILED The specified module could not be found"]
+    )
+    assert "@tensorflow/tfjs-node@4.22.0" in hints
+    assert "Node aktif" in hints and "ABI" in hints
+    assert "Node 18/20/22" in hints
+    assert runner._native_load_hints(proj, node_exe, ["plain-pkg: ERR_SOMETHING random"]) == ""
 
 
 def test_bot_stdin_receives_console_input(tmp_path):

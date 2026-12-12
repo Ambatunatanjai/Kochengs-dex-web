@@ -936,21 +936,32 @@ def api_bot_logs():
         session_filter = int(request.args.get("session_id") or 0)
     except (TypeError, ValueError):
         session_filter = 0
-    if session_filter > 0:
+    # Muat awal (since_id=0, mis. setelah refresh halaman) WAJIB mengambil
+    # baris TERBARU lalu mengurutkannya naik. Mengambil ASC dari awal
+    # mengembalikan log instalasi pertama dan cursor meloncat ke ID
+    # maksimum — semua log runtime sesudah baris ke-`limit` hilang
+    # permanen dari Console (bug "refresh kembali ke log awal").
+    where = "user_id = ? AND id > ?" + (" AND session_id = ?" if session_filter > 0 else "")
+    where_params: tuple = (user_id, since_id) + ((session_filter,) if session_filter > 0 else ())
+    if since_id == 0:
+        rows = db.query_all(
+            "SELECT id, session_id, ts, stream, line, created_at FROM ("
+            f"SELECT id, session_id, ts, stream, line, created_at FROM bot_logs WHERE {where} "
+            "ORDER BY id DESC LIMIT ?) ORDER BY id ASC",
+            (*where_params, limit),
+        )
+    else:
         rows = db.query_all(
             "SELECT id, session_id, ts, stream, line, created_at FROM bot_logs "
-            "WHERE user_id = ? AND id > ? AND session_id = ? ORDER BY id ASC LIMIT ?",
-            (user_id, since_id, session_filter, limit),
+            f"WHERE {where} ORDER BY id ASC LIMIT ?",
+            (*where_params, limit),
         )
+    if session_filter > 0:
         latest = db.query_one(
             "SELECT COALESCE(MAX(id), 0) AS m FROM bot_logs WHERE user_id = ? AND session_id = ?",
             (user_id, session_filter),
         )
     else:
-        rows = db.query_all(
-            "SELECT id, session_id, ts, stream, line, created_at FROM bot_logs WHERE user_id = ? AND id > ? ORDER BY id ASC LIMIT ?",
-            (user_id, since_id, limit),
-        )
         latest = db.query_one("SELECT COALESCE(MAX(id), 0) AS m FROM bot_logs WHERE user_id = ?", (user_id,))
     return jsonify(
         {
