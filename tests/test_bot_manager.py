@@ -968,6 +968,90 @@ def test_validate_node_deps_esm_top_level_await_is_not_failure(tmp_path):
     assert error and "broken-esm" in error  # ESM yang benar-benar gagal tetap gagal
 
 
+def test_parse_env_prefixed_command_variants():
+    module = _load_runner_module()
+    env, rest = module.parse_env_prefixed_command("NODE_ENV=development node index.js")
+    assert env == {"NODE_ENV": "development"} and rest == ["node", "index.js"]
+    env, rest = module.parse_env_prefixed_command(
+        "cross-env NODE_ENV=production DEBUG=1 node server.js --flag"
+    )
+    assert env == {"NODE_ENV": "production", "DEBUG": "1"}
+    assert rest == ["node", "server.js", "--flag"]
+    assert module.parse_env_prefixed_command("node index.js") is None
+    assert module.parse_env_prefixed_command("npm run dev") is None
+
+
+def test_windows_start_script_node_env_transformed(tmp_path):
+    """'NODE_ENV=... node index.js' adalah sintaks POSIX: di Windows CMD
+    bot mati 'NODE_ENV is not recognized'. Runner harus menjalankan node
+    langsung dengan env yang sama dan tetap menjalankan prestart."""
+    import sys as _sys
+
+    module = _load_runner_module()
+    if not _sys.platform.startswith("win"):
+        pytest.skip("transformasi ini hanya untuk Windows CMD")
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True, exist_ok=True)
+    (proj / "index.js").write_text("console.log(process.env.NODE_ENV);\n", encoding="utf-8")
+    (proj / "package.json").write_text(
+        json.dumps(
+            {
+                "name": "nakano-like",
+                "scripts": {
+                    "prestart": "node scripts/ensure-deps.js",
+                    "start": "NODE_ENV=development node index.js",
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    runtime, cmd, base = runner.build_start_command("auto", None)
+    assert runtime == "node" and base == proj
+    assert cmd[0].lower().endswith("node.exe") or cmd[0].endswith("node")
+    assert cmd[1].endswith("index.js")
+    assert runner._start_env_overrides == {"NODE_ENV": "development"}
+    assert runner._prestart_pending is True
+    # End-to-end: proses sungguhan menerima NODE_ENV dan keluar bersih.
+    runner.start_bot(cmd, runtime, "transform-test", cwd=base)
+    assert _wait_bot_exit(runner, 0)
+    runner._join_bot_readers(timeout=5.0)
+    out_lines = [i["line"] for i in runner._drain_logs() if i["stream"] == "stdout"]
+    assert any(line.strip() == "development" for line in out_lines)
+
+
+def test_packages_with_install_scripts_skips_optional_and_nodegyp_without_compiler(tmp_path, monkeypatch):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    bodies = {
+        "normal-pkg": {"scripts": {"postinstall": "node setup.js"}},
+        "opt-pkg": {"scripts": {"postinstall": "node setup.js"}},
+        "gyp-pkg": {"scripts": {"install": "node-gyp rebuild"}},
+    }
+    for name, meta_pkg in bodies.items():
+        pkg_dir = proj / "node_modules" / name
+        pkg_dir.mkdir(parents=True)
+        (pkg_dir / "package.json").write_text(json.dumps(meta_pkg), encoding="utf-8")
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/normal-pkg": {"hasInstallScript": True},
+                    "node_modules/opt-pkg": {"hasInstallScript": True, "optional": True},
+                    "node_modules/gyp-pkg": {"hasInstallScript": True},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(module, "_has_windows_compiler", lambda: False)
+    assert runner._packages_with_install_scripts(proj) == ["normal-pkg"]
+
+
 def _wait_bot_exit(runner, expected_code, timeout=15.0):
     deadline = time.monotonic() + timeout
     while time.monotonic() < deadline:
