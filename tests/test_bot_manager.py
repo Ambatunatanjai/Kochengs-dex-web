@@ -833,7 +833,60 @@ def test_packages_with_install_scripts_includes_nested_deduped(tmp_path):
         ),
         encoding="utf-8",
     )
+    # Paket harus benar-benar terinstal di disk (npm ci melewati paket
+    # platform lain / yang tidak terinstal).
+    for rel in ("node_modules/a", "node_modules/a/node_modules/nested-native"):
+        pkg_dir = proj.joinpath(*rel.split("/"))
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "package.json").write_text("{}", encoding="utf-8")
     assert runner._packages_with_install_scripts(proj) == ["a", "nested-native"]
+
+
+def test_packages_with_install_scripts_skips_other_platform(tmp_path):
+    """Varian binary platform lain (kelas @ffmpeg-installer/linux-arm64
+    pada Windows) tidak boleh di-rebuild manual di platform aktif."""
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    host_os, host_arch = module._host_platform_arch()
+    other_os = "linux" if host_os == "win32" else "win32"
+    for name in ("here-pkg", "alien-pkg", "ghost-pkg"):
+        pkg_dir = proj / "node_modules" / name
+        pkg_dir.mkdir(parents=True, exist_ok=True)
+        (pkg_dir / "package.json").write_text("{}", encoding="utf-8")
+    import shutil as _shutil
+
+    _shutil.rmtree(proj / "node_modules" / "ghost-pkg")
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/here-pkg": {
+                        "hasInstallScript": True,
+                        "os": [host_os],
+                        "cpu": [host_arch],
+                    },
+                    "node_modules/alien-pkg": {
+                        "hasInstallScript": True,
+                        "os": [other_os],
+                        "cpu": [host_arch],
+                    },
+                    "node_modules/ghost-pkg": {  # platform cocok, tidak terinstal
+                        "hasInstallScript": True,
+                        "os": [host_os],
+                    },
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert runner._packages_with_install_scripts(proj) == ["here-pkg"]
+    assert module._meta_matches_platform({"os": [other_os]}) is False
+    assert module._meta_matches_platform({"os": [host_os]}) is True
+    assert module._meta_matches_platform({}) is True
 
 
 def test_summarize_install_failure_pip_lines():
@@ -913,6 +966,35 @@ def test_validate_node_deps_esm_top_level_await_is_not_failure(tmp_path):
     )
     error, _warnings = runner._validate_node_deps(proj, node_exe, set())
     assert error and "broken-esm" in error  # ESM yang benar-benar gagal tetap gagal
+
+
+def test_validate_node_deps_optional_missing_is_warning_not_failure(tmp_path):
+    """optionalDependencies yang tidak terpasang di platform ini tidak
+    boleh menggagalkan validasi (dan memicu instalasi ulang berputar)."""
+    import shutil
+
+    module = _load_runner_module()
+    if not shutil.which("node"):
+        pytest.skip("node tidak tersedia di lingkungan test")
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    pkg = proj / "node_modules" / "req"
+    pkg.mkdir(parents=True)
+    (pkg / "package.json").write_text('{"name":"req","main":"index.js"}', encoding="utf-8")
+    (pkg / "index.js").write_text("module.exports = 1;\n", encoding="utf-8")
+    (proj / "package.json").write_text(
+        json.dumps(
+            {
+                "dependencies": {"req": "1"},
+                "optionalDependencies": {"opt-alien": "1"},
+            }
+        ),
+        encoding="utf-8",
+    )
+    node_exe = runner._select_node_executable(proj)
+    error, warnings = runner._validate_node_deps(proj, node_exe, set())
+    assert error is None
+    assert any("opt-alien" in w for w in warnings)
 
 
 def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
