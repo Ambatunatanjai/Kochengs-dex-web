@@ -265,10 +265,10 @@ def test_agent_token_command_flow_and_status(app, client, fake_github, bot_store
         assert row["status"] == "completed"
 
 
-def _deps_installing_events(client, token, done=5, total=10):
+def _deps_installing_events(client, token, done=5, total=10, status="installing"):
     payload = {
         "runtime": "node",
-        "status": "installing",
+        "status": status,
         "done_packages": done,
         "total_packages": total,
         "percent": 50,
@@ -328,6 +328,7 @@ def test_deps_installing_without_runner_heartbeat_becomes_interrupted(app, clien
     assert status["deps"]["status"] == "interrupted"
     assert status["deps"]["error"] and "Runner" in status["deps"]["error"]
     assert status["deps"]["percent"] == 50  # persen nyata terakhir, tidak pernah 100
+    assert status["deps"]["current_package"] is None  # nama paket basi tidak tampil di status terminal
 
 
 def test_agent_result_failure_marks_deps_interrupted(app, client, fake_github, bot_store):
@@ -381,6 +382,19 @@ def test_deps_grace_endpoint_bounded_and_requires_active_install(app, client, fa
         assert resp.status_code == 200 and resp.get_json()["grace_used_minutes"] == expected_used
     capped = client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token})
     assert capped.status_code == 409  # batas keras 15 menit per instalasi
+
+
+def test_deps_grace_accepts_validating_phase(app, client, fake_github, bot_store):
+    """Grace juga berlaku saat fase validating/preparing, bukan hanya installing."""
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    client.get("/api/agent3/poll", headers={"X-Agent-Token": token})
+    _deps_installing_events(client, token, done=10, status="validating")
+    granted = client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token})
+    assert granted.status_code == 200, granted.get_json()
 
 
 def test_agent_state_labels_are_honest(app, client, fake_github):
@@ -760,6 +774,126 @@ def test_ensure_deps_lock_blocks_concurrent_install(tmp_path):
         runner._install_lock.release()
 
 
+def test_engines_min_node_major_and_lockfile_sync(tmp_path):
+    module = _load_runner_module()
+    proj = tmp_path / "p"
+    proj.mkdir()
+    (proj / "package.json").write_text(
+        json.dumps({"engines": {"node": ">=22.0.0"}, "dependencies": {"a": "^1.0.0"}, "devDependencies": {"b": "~2.0.0"}}),
+        encoding="utf-8",
+    )
+    assert module.engines_min_node_major(proj) == 22
+    (proj / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "^1.0.0"}, "devDependencies": {"b": "~2.0.0"}}}}),
+        encoding="utf-8",
+    )
+    assert module.lockfile_in_sync(proj) is True
+    (proj / "package-lock.json").write_text(
+        json.dumps({"lockfileVersion": 3, "packages": {"": {"dependencies": {"a": "^2.0.0"}}}}),
+        encoding="utf-8",
+    )
+    assert module.lockfile_in_sync(proj) is False
+    assert module.lockfile_in_sync(tmp_path) is None  # tak ada manifest: tak dinilai
+
+
+def test_summarize_install_failure_surfaces_first_fatal():
+    module = _load_runner_module()
+    lines = [
+        "npm warn deprecated uuid@3.4.0: debug",
+        "npm error code 1",
+        "npm error path C:\\proj\\node_modules\\@tensorflow\\tfjs-node",
+        "npm error command failed",
+        "npm error command C:\\Windows\\system32\\cmd.exe /d /s /c node scripts/install.js",
+        "npm error node-pre-gyp ERR! install response status 404 Not Found on https://example.invalid/x.zip",
+        "npm error node-pre-gyp WARN Pre-built binaries not installable for @tensorflow/tfjs-node@4.22.0 and node@22.23.5",
+        "npm error gyp ERR! stack Error: Could not find any Visual Studio installation to use",
+    ]
+    text = module.summarize_install_failure(lines)
+    assert "tfjs-node" in text and "code 1" in text
+    assert "404" in text
+
+
+def test_validate_node_deps_missing_loadable_and_degraded(tmp_path):
+    import shutil
+
+    module = _load_runner_module()
+    if not shutil.which("node"):
+        pytest.skip("node tidak tersedia di lingkungan test")
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    (proj / "node_modules" / "good").mkdir(parents=True)
+    (proj / "node_modules" / "good" / "package.json").write_text('{"name":"good","main":"index.js"}', encoding="utf-8")
+    (proj / "node_modules" / "good" / "index.js").write_text("module.exports = 42;\n", encoding="utf-8")
+    (proj / "node_modules" / "broken").mkdir(parents=True)
+    (proj / "node_modules" / "broken" / "package.json").write_text('{"name":"broken","main":"index.js"}', encoding="utf-8")
+    (proj / "node_modules" / "broken" / "index.js").write_text("throw new Error('binding missing');\n", encoding="utf-8")
+    (proj / "package.json").write_text(
+        json.dumps({"dependencies": {"good": "1", "broken": "1", "absent": "1"}}), encoding="utf-8"
+    )
+    node_exe = runner._select_node_executable(proj)
+    error, _warnings = runner._validate_node_deps(proj, node_exe, set())
+    assert error and "absent" in error  # missing selalu gagal total
+    (proj / "package.json").write_text(json.dumps({"dependencies": {"good": "1", "broken": "1"}}), encoding="utf-8")
+    error, _warnings = runner._validate_node_deps(proj, node_exe, set())
+    assert error and "broken" in error  # load error tanpa degradasi: gagal
+    error, warnings = runner._validate_node_deps(proj, node_exe, {"broken"})
+    assert error is None and any("broken" in w for w in warnings)  # terdegradasi: peringatan saja
+
+
+def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
+    """Script satu paket gagal (kelas tfjs-node) tidak membunuh instalasi lain."""
+    import shutil
+
+    module = _load_runner_module()
+    if not shutil.which("node"):
+        pytest.skip("node tidak tersedia di lingkungan test")
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True)
+    (proj / "package.json").write_text(
+        json.dumps({"dependencies": {"good": "1", "bad": "1"}}), encoding="utf-8"
+    )
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {"dependencies": {"good": "1", "bad": "1"}},
+                    "node_modules/good": {"version": "1.0.0", "hasInstallScript": True},
+                    "node_modules/bad": {"version": "1.0.0", "hasInstallScript": True},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    def fake_install(cmd, base, runtime, **kwargs):
+        for name, body in (("good", "module.exports=1;\n"), ("bad", "throw new Error('no binding');\n")):
+            pkg = base / "node_modules" / name
+            pkg.mkdir(parents=True, exist_ok=True)
+            (pkg / "package.json").write_text(json.dumps({"name": name, "main": "index.js"}), encoding="utf-8")
+            (pkg / "index.js").write_text(body, encoding="utf-8")
+        return 0
+
+    def fake_stream(cmd, cwd, timeout=900, on_proc=None, env=None):
+        if "rebuild" in cmd and "bad" in cmd:
+            runner._output_tail = [
+                "npm error node-pre-gyp ERR! install response status 404 Not Found on https://example.invalid/x.zip",
+                "npm error gyp ERR! stack Error: Could not find any Visual Studio installation to use",
+            ]
+            return 1
+        return 0
+
+    runner._run_install_with_progress = fake_install
+    runner._run_stream = fake_stream
+    runner.ensure_deps("node")  # tidak raise: degradasi terbuka
+    payloads = _drain_progress(runner)
+    final = payloads[-1]
+    assert final["status"] == "success"
+    assert final["error"] and "bad" in final["error"] and "terdegradasi" in final["error"].lower()
+    assert (proj / "node_modules" / ".koch-state.json").is_file()
+
+
 def test_ensure_deps_skips_when_state_matches_without_progress(tmp_path):
     module = _load_runner_module()
     runner = _make_runner(module, tmp_path)
@@ -769,7 +903,7 @@ def test_ensure_deps_skips_when_state_matches_without_progress(tmp_path):
     state_dir = proj / "node_modules"
     state_dir.mkdir()
     (state_dir / ".koch-state.json").write_text(
-        json.dumps({"hash": module.deps_manifest_hash(proj, "node"), "runtime": "node"}), encoding="utf-8"
+        json.dumps({"hash": module.deps_manifest_hash(proj, "node"), "runtime": "node", "node_version": runner._node_version_of(runner._select_node_executable(proj))}), encoding="utf-8"
     )
     runner.ensure_deps("node")
     lines = [item["line"] for item in runner._drain_logs()]

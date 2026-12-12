@@ -171,17 +171,17 @@
     if (!card || !p) return;
     const status = p.status || "installing";
     card.hidden = false;
-    setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : status === "interrupted" ? "DEPENDENCY INSTALLATION INTERRUPTED" : "INSTALLING DEPENDENCIES");
+    setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : status === "interrupted" ? "DEPENDENCY INSTALLATION INTERRUPTED" : status === "validating" ? "VALIDATING DEPENDENCIES" : status === "preparing" ? "PREPARING INSTALLATION" : "INSTALLING DEPENDENCIES");
     setText("[data-deps-runtime]", p.runtime === "python" ? "Python" : p.runtime === "node" ? "Node.js" : "Dependency");
     const badge = document.querySelector("[data-deps-status]");
     if (badge) {
       badge.dataset.tone = status === "success" ? "ok" : status === "failed" || status === "interrupted" ? "error" : "active";
-      badge.textContent = status === "success" ? "Berhasil" : status === "failed" ? "Gagal" : status === "interrupted" ? "Terhenti" : "Installing…";
+      badge.textContent = status === "success" ? "Berhasil" : status === "failed" ? "Gagal" : status === "interrupted" ? "Terhenti" : status === "validating" ? "Validating…" : status === "preparing" ? "Preparing…" : "Installing…";
     }
     const wrap = document.querySelector("[data-deps-bar-wrap]");
     const bar = document.querySelector("[data-deps-bar]");
     let pct = typeof p.percent === "number" ? p.percent : null;
-    if (pct !== null && status === "installing") pct = Math.min(99, pct);
+    if (pct !== null && ["installing", "preparing", "validating"].includes(status)) pct = Math.min(99, pct);
     if (pct === null) {
       if (wrap) wrap.style.display = "none";
       setText("[data-deps-percent-label]", "total paket belum diketahui dari lockfile/manifest");
@@ -197,17 +197,22 @@
     // disk, BUKAN klaim paket yang sedang diunduh npm saat ini. Bila
     // hitungan sudah mencapai total tetapi proses belum keluar, npm
     // masih menautkan paket/bin — tampilkan tahap itu secara jujur.
+    const active = ["installing", "preparing", "validating"].includes(status);
     const finalizing = status === "installing" && p.total_packages != null && (p.done_packages ?? 0) >= p.total_packages;
-    setText("[data-deps-current]", finalizing ? "Menyelesaikan instalasi (menautkan paket)…" : p.current_package ? `Paket terakhir terdeteksi: ${p.current_package}` : status === "installing" ? "Sedang memasang: memeriksa paket…" : "");
+    // Nama paket eksplisit dari runner (mis. fase rebuild script) selalu
+    // didahulukan; teks "menautkan paket" hanya bila runner tidak sedang
+    // melaporkan paket tertentu. Status terminal tidak menampilkan nama
+    // paket basi sama sekali.
+    setText("[data-deps-current]", active && p.current_package ? `Sedang diproses: ${p.current_package}` : finalizing ? "Menyelesaikan instalasi (menautkan paket)…" : status === "installing" ? "Sedang memasang: memeriksa paket…" : "");
     const elapsed = fmtDuration(p.elapsed_s);
     setText("[data-deps-elapsed]", elapsed ? `Waktu berjalan: ${elapsed}` : "");
     const eta = fmtDuration(p.eta_s);
     setText("[data-deps-eta]", status === "installing" ? (eta ? `Estimasi selesai: ± ${eta}` : "Estimasi selesai: Estimasi belum tersedia") : "");
-    setText("[data-deps-error]", status === "failed" || status === "interrupted" ? (p.error ? `Penyebab: ${p.error}` : status === "interrupted" ? "Penyebab: instalasi terhenti sebelum selesai (sesi/proses berakhir)." : "") : "");
+    setText("[data-deps-error]", p.error ? (status === "success" ? `Peringatan: ${p.error}` : `Penyebab: ${p.error}`) : status === "interrupted" ? "Penyebab: instalasi terhenti sebelum selesai (sesi/proses berakhir)." : "");
     const retryWrap = document.querySelector("[data-deps-retry-wrap]");
     if (retryWrap) retryWrap.hidden = !(status === "failed" || status === "interrupted");
     if (state.depsHideTimer) { clearTimeout(state.depsHideTimer); state.depsHideTimer = null; }
-    if (status === "success") {
+    if (status === "success" && !p.error) {
       state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 3000);
     }
   }

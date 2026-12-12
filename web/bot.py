@@ -1321,7 +1321,8 @@ def agent_persistent_upload():
     )
 
 
-_DEPS_STATUSES = {"installing", "success", "failed", "interrupted"}
+_DEPS_STATUSES = {"preparing", "installing", "validating", "success", "failed", "interrupted"}
+_DEPS_ACTIVE_STATUSES = {"preparing", "installing", "validating"}
 _DEPS_GRACE_MAX_MINUTES = 15
 _DEPS_STALE_SECONDS = 180
 
@@ -1347,7 +1348,7 @@ def _record_deps_progress(user_id: int, payload: Any) -> None:
         return
     config = _ensure_bot_config(user_id)
     updates: dict[str, Any] = {"deps_status": status, "deps_updated_at": db.iso()}
-    if status == "installing" and config["deps_status"] != "installing":
+    if status in _DEPS_ACTIVE_STATUSES and config["deps_status"] not in _DEPS_ACTIVE_STATUSES:
         # Instalasi baru: kuota grace dimulai lagi untuk instalasi ini.
         updates["deps_started_at"] = db.iso()
         updates["deps_grace_minutes"] = 0
@@ -1377,8 +1378,8 @@ def _record_deps_progress(user_id: int, payload: Any) -> None:
 
 def _mark_deps_interrupted(user_id: int, reason: str) -> None:
     db.execute(
-        "UPDATE bot_configs SET deps_status = 'interrupted', deps_error = ?, deps_updated_at = ?, updated_at = ? "
-        "WHERE user_id = ? AND deps_status = 'installing'",
+        "UPDATE bot_configs SET deps_status = 'interrupted', deps_error = ?, deps_current_package = NULL, deps_updated_at = ?, updated_at = ? "
+        "WHERE user_id = ? AND deps_status IN ('preparing', 'installing', 'validating')",
         (str(reason)[:500], db.iso(), db.iso(), user_id),
     )
 
@@ -1396,7 +1397,7 @@ def _deps_payload(user_id: int, config, *, session, agent, active_command) -> di
         return None
     status = str(config["deps_status"])
     error = config["deps_error"] if "deps_error" in config.keys() else None
-    if status == "installing":
+    if status in _DEPS_ACTIVE_STATUSES:
         updated = db.parse_iso(config["deps_updated_at"]) if "deps_updated_at" in config.keys() else None
         updated_age = (db.utcnow() - updated).total_seconds() if updated else None
         agent_fresh = _agent_online(agent, within_seconds=120)
@@ -1416,7 +1417,7 @@ def _deps_payload(user_id: int, config, *, session, agent, active_command) -> di
     percent = _deps_int(config["deps_percent"]) if "deps_percent" in config.keys() else None
     done = _deps_int(config["deps_done_packages"]) if "deps_done_packages" in config.keys() else None
     total = _deps_int(config["deps_total_packages"]) if "deps_total_packages" in config.keys() else None
-    if status == "installing" and percent is not None:
+    if status in _DEPS_ACTIVE_STATUSES and percent is not None:
         percent = min(99, percent)
     if status in {"failed", "interrupted"} and percent is not None:
         percent = min(99, percent)
@@ -1426,7 +1427,14 @@ def _deps_payload(user_id: int, config, *, session, agent, active_command) -> di
         "done_packages": done,
         "total_packages": total,
         "percent": percent,
-        "current_package": config["deps_current_package"] if "deps_current_package" in config.keys() else None,
+        # current_package hanya bermakna saat instalasi aktif; pada status
+        # terminal nama paket terakhir yang basi (mis. dari progres awal)
+        # tidak boleh tampil seolah instalasi masih berjalan.
+        "current_package": (
+            config["deps_current_package"]
+            if "deps_current_package" in config.keys() and status in _DEPS_ACTIVE_STATUSES
+            else None
+        ),
         "elapsed_s": _deps_int(config["deps_elapsed_s"]) if "deps_elapsed_s" in config.keys() else None,
         "eta_s": _deps_int(config["deps_eta_s"]) if "deps_eta_s" in config.keys() else None,
         "exit_code": _deps_int(config["deps_exit_code"]) if "deps_exit_code" in config.keys() else None,
@@ -1581,7 +1589,7 @@ def agent_deps_grace():
         return jsonify({"ok": False, "error": "Menit grace tidak valid."}), 400
     user_id = int(row["user_id"])
     config = _ensure_bot_config(user_id)
-    if "deps_status" not in config.keys() or config["deps_status"] != "installing":
+    if "deps_status" not in config.keys() or config["deps_status"] not in _DEPS_ACTIVE_STATUSES:
         return jsonify({"ok": False, "error": "Tidak ada instalasi dependency yang berjalan."}), 409
     updated = db.parse_iso(config["deps_updated_at"]) if "deps_updated_at" in config.keys() else None
     if not updated or (db.utcnow() - updated).total_seconds() > _DEPS_STALE_SECONDS:
