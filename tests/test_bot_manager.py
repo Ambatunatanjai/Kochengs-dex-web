@@ -288,6 +288,59 @@ def _deps_installing_events(client, token, done=5, total=10, status="installing"
     return payload
 
 
+def test_console_input_queued_to_agent_and_node_version_saved(app, client, fake_github, bot_store):
+    _configure_agent(app)
+    _uid, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    started = client.post("/api/start", json={"duration_minutes": 60}, headers={"X-CSRF-Token": csrf})
+    assert started.status_code == 202, started.get_json()
+    token = fake_github.secrets[FULL]["BOT_AGENT_TOKEN"]
+    reg = client.post(
+        "/api/agent3/register",
+        json={"hostname": "runner-1", "run_id": "999", "agent_version": "1.8.0"},
+        headers={"X-Agent-Token": token},
+    )
+    assert reg.status_code == 200, reg.get_json()
+
+    # Bot belum berjalan: input ditolak dengan jelas.
+    refused = client.post("/api/bot/console-input", json={"text": "628123456789"}, headers={"X-CSRF-Token": csrf})
+    assert refused.status_code == 400
+
+    events = client.post(
+        "/api/agent3/events",
+        json={"logs": [], "status": {"bot_status": "running", "pid": 42, "mem_mb": 10.0, "cpu_percent": 3.5, "mem_percent": 41.0}},
+        headers={"X-Agent-Token": token},
+    )
+    assert events.status_code == 200
+    status = client.get("/api/bot/status").get_json()
+    assert status["bot"]["cpu_percent"] == 3.5 and status["bot"]["mem_percent"] == 41.0
+
+    too_long = client.post("/api/bot/console-input", json={"text": "x" * 1001}, headers={"X-CSRF-Token": csrf})
+    assert too_long.status_code == 400
+
+    queued = client.post("/api/bot/console-input", json={"text": "628123456789"}, headers={"X-CSRF-Token": csrf})
+    assert queued.status_code == 202, queued.get_json()
+
+    poll = client.get("/api/agent3/poll", headers={"X-Agent-Token": token}).get_json()
+    assert [i["text"] for i in poll["inputs"]] == ["628123456789"]
+    poll_again = client.get("/api/agent3/poll", headers={"X-Agent-Token": token}).get_json()
+    assert poll_again["inputs"] == []  # terkirim sekali, tidak duplikat
+
+    saved = client.post(
+        "/api/bot/config",
+        json={"runtime": "node", "node_version": 22},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["bot"]["node_version"] == 22
+    bad = client.post(
+        "/api/bot/config",
+        json={"runtime": "node", "node_version": 19},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert bad.status_code == 400
+
+
 def test_deps_progress_persisted_in_status_payload(app, client, fake_github, bot_store):
     """Progres instalasi harus pulih dari status persisten, bukan hanya log sesaat."""
     _configure_agent(app)
@@ -1050,6 +1103,62 @@ def test_packages_with_install_scripts_skips_optional_and_nodegyp_without_compil
     )
     monkeypatch.setattr(module, "_has_windows_compiler", lambda: False)
     assert runner._packages_with_install_scripts(proj) == ["normal-pkg"]
+
+
+def test_bot_stdin_receives_console_input(tmp_path):
+    """Teks console harus sampai ke stdin proses bot yang berjalan."""
+    import sys as _sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    script = tmp_path / "echo_bot.py"
+    script.write_text(
+        "import sys\n"
+        "print('ready', flush=True)\n"
+        "for line in sys.stdin:\n"
+        "    print('got:' + line.strip(), flush=True)\n",
+        encoding="utf-8",
+    )
+    assert runner.write_stdin("628123456789") is False  # belum berjalan
+    runner.start_bot([_sys.executable, str(script)], "python", "stdin-test", cwd=tmp_path)
+    try:
+        assert runner.write_stdin("628123456789") is True
+        deadline = time.monotonic() + 10
+        seen = ""
+        while time.monotonic() < deadline and "got:628123456789" not in seen:
+            time.sleep(0.1)
+            seen = "\n".join(i["line"] for i in runner._drain_logs())
+        assert "got:628123456789" in seen
+    finally:
+        runner.stop_bot()
+
+
+def test_cpu_percent_from_samples_math():
+    module = _load_runner_module()
+    # 2 detik CPU dalam 2 detik dinding pada 4 core = 25% kapasitas.
+    assert module.cpu_percent_from_samples(0, 20_000_000, 2.0, 4) == 25.0
+    assert module.cpu_percent_from_samples(20_000_000, 10_000_000, 2.0, 4) is None
+    assert module.coerce_node_major(22) == 22
+    assert module.coerce_node_major("24") == 24
+    assert module.coerce_node_major(19) is None
+    assert module.coerce_node_major(None) is None
+
+
+def test_select_node_prefers_chosen_major(tmp_path, monkeypatch):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "package.json").write_text("{}", encoding="utf-8")
+    fake = [
+        ((20, 11, 0), tmp_path / "tc20" / "node.exe"),
+        ((22, 5, 0), tmp_path / "tc22" / "node.exe"),
+        ((24, 1, 0), tmp_path / "tc24" / "node.exe"),
+    ]
+    monkeypatch.setattr(runner, "_toolcache_node_candidates", lambda: fake)
+    runner._preferred_node_major = 22
+    selected = runner._select_node_executable(proj)
+    assert selected == str(tmp_path / "tc22" / "node.exe")
 
 
 def _wait_bot_exit(runner, expected_code, timeout=15.0):

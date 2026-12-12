@@ -84,6 +84,18 @@
     setText("[data-bot-entry]", data.entry_point || "otomatis");
     setText("[data-bot-cpu]", bot.cpu_percent != null ? `${Number(bot.cpu_percent).toFixed(1)} %` : "—");
     setText("[data-bot-mem]", bot.mem_mb != null ? `${Number(bot.mem_mb).toFixed(1)} MB` : "—");
+    setText("[data-bot-mem-percent]", bot.mem_percent != null ? `(${Number(bot.mem_percent).toFixed(1)}% dari RAM RDP)` : "");
+    setText("[data-bot-node]", bot.node_version ? `v${bot.node_version}.x (pilihan)` : "otomatis dari project/runner");
+    const consoleInput = document.querySelector("[data-console-input]");
+    const consoleInputBtn = document.querySelector("[data-console-input-btn]");
+    const botAlive = bot.status === "running" || bot.status === "starting";
+    if (consoleInput) {
+      consoleInput.disabled = !botAlive;
+      consoleInput.placeholder = botAlive
+        ? "Kirim teks ke stdin bot (mis. nomor WhatsApp), lalu Enter…"
+        : "Bot tidak sedang berjalan — input console nonaktif.";
+    }
+    if (consoleInputBtn) consoleInputBtn.disabled = !botAlive;
     show(document.querySelector("[data-bot-rdp-warning]"), !data.session?.active);
     const warnEl = document.querySelector("[data-bot-rdp-warning]");
     if (warnEl && !data.session?.active && (data.session?.reason || data.rdp?.reason)) {
@@ -217,23 +229,51 @@
     }
   }
 
-  function appendLine(item) {
-    const rawLine = item.line || "";
-    if (rawLine.startsWith("[DEPS-PROGRESS] ")) {
-      try { renderDepsProgress(JSON.parse(rawLine.slice("[DEPS-PROGRESS] ".length))); } catch { /* payload rusak diabaikan */ }
-      return;
+  // Rendering batch per frame: log padat tidak memaksa layout ulang per
+  // baris. Baris tetap inkremental (cursor since_id di server), DOM
+  // dibatasi 500 node terakhir.
+  const pendingLines = [];
+  let renderScheduled = false;
+  function flushPendingLines() {
+    renderScheduled = false;
+    if (!el.console) { pendingLines.length = 0; return; }
+    const frag = document.createDocumentFragment();
+    let count = 0;
+    while (pendingLines.length && count < 150) {
+      const item = pendingLines.shift();
+      const rawLine = item.line || "";
+      if (rawLine.startsWith("[DEPS-PROGRESS] ")) {
+        try { renderDepsProgress(JSON.parse(rawLine.slice("[DEPS-PROGRESS] ".length))); } catch { /* payload rusak diabaikan */ }
+        continue;
+      }
+      const row = document.createElement("div");
+      let cls = `bot-console-line is-${item.stream || "stdout"}`;
+      if ((item.stream || "") === "system" && /berhasil|sukses|terhubung|tersedia/i.test(rawLine)) cls += " is-success";
+      row.className = cls;
+      const time = document.createElement("span");
+      time.className = "bot-console-time";
+      time.textContent = `[${fmtTime(item.ts || item.created_at)}]`;
+      const text = document.createElement("span");
+      text.textContent = rawLine;
+      row.append(time, text);
+      frag.appendChild(row);
+      count++;
     }
-    const row = document.createElement("div");
-    row.className = `bot-console-line is-${item.stream || "stdout"}`;
-    const time = document.createElement("span");
-    time.className = "bot-console-time";
-    time.textContent = `[${fmtTime(item.ts || item.created_at)}]`;
-    const text = document.createElement("span");
-    text.textContent = item.line || "";
-    row.append(time, text);
-    el.console?.appendChild(row);
-    while (el.console && el.console.children.length > 500) el.console.firstChild.remove();
+    el.console.appendChild(frag);
+    while (el.console.children.length > 500) el.console.firstChild.remove();
     if (el.autoscroll?.checked) el.console.scrollTop = el.console.scrollHeight;
+    if (pendingLines.length && !renderScheduled) {
+      renderScheduled = true;
+      requestAnimationFrame(flushPendingLines);
+    }
+  }
+  function appendLine(item) {
+    pendingLines.push(item);
+    if (pendingLines.length > 2000) pendingLines.splice(0, pendingLines.length - 2000);
+    if (!renderScheduled) {
+      renderScheduled = true;
+      requestAnimationFrame(flushPendingLines);
+    }
   }
 
   async function loadLogs() {
@@ -446,6 +486,7 @@
         method: "POST",
         body: {
           runtime: form.querySelector("[data-bot-runtime-input]").value,
+          node_version: form.querySelector("[data-bot-node-input]")?.value || "auto",
           entry_point: form.querySelector("[data-bot-entry-input]").value,
           auto_start: Boolean(form.querySelector("[data-bot-autostart-input]")?.checked),
         },
@@ -476,7 +517,42 @@
     if (el.autoscroll) el.autoscroll.checked = !state.paused;
     el.pauseBtn.textContent = state.paused ? "Lanjutkan Scroll" : "Pause Scroll";
   });
-  document.querySelector("[data-console-clear]")?.addEventListener("click", () => { if (el.console) el.console.innerHTML = ""; });
+  document.querySelector("[data-console-clear]")?.addEventListener("click", () => {
+    pendingLines.length = 0;
+    if (el.console) el.console.innerHTML = "";
+  });
+  // Ukuran font console (14px default), tersimpan lokal per browser.
+  const fontSelect = document.querySelector("[data-console-font]");
+  function applyConsoleFont(px) {
+    if (el.console) el.console.style.fontSize = `${px}px`;
+    if (fontSelect) fontSelect.value = String(px);
+    try { localStorage.setItem("kd-console-font", String(px)); } catch {}
+  }
+  try {
+    const savedFont = Number(localStorage.getItem("kd-console-font") || 14);
+    if ([12, 13, 14, 16, 18].includes(savedFont)) applyConsoleFont(savedFont);
+  } catch {}
+  fontSelect?.addEventListener("change", () => applyConsoleFont(Number(fontSelect.value || 14)));
+  // Input interaktif: teks dikirim ke stdin bot lewat backend (bukan
+  // sekadar tampil lokal). Enter mengirim (submit form); hasil tampil
+  // saat bot/Runner meng-echo baris stream "user".
+  document.querySelector("[data-console-input-form]")?.addEventListener("submit", async (event) => {
+    event.preventDefault();
+    const input = document.querySelector("[data-console-input]");
+    const statusEl = document.querySelector("[data-console-input-status]");
+    const text = (input?.value || "").slice(0, 1000);
+    if (!text.trim()) return;
+    if (input) input.disabled = true;
+    try {
+      const data = await api("/api/bot/console-input", { method: "POST", body: { text } });
+      if (input) { input.value = ""; input.disabled = false; input.focus(); }
+      setText("[data-console-input-status]", data.message || "Input dikirim ke bot.");
+    } catch (e) {
+      if (input) input.disabled = false;
+      setText("[data-console-input-status]", e.message || "Input gagal dikirim.");
+      toast(e.message || "Input gagal dikirim.", "error");
+    }
+  });
   document.querySelector("[data-console-copy]")?.addEventListener("click", async () => {
     try { await copyText(el.console?.innerText || "", "Log disalin."); } catch (e) { toast(e.message || "Gagal menyalin.", "error"); }
   });
@@ -490,7 +566,7 @@
   // Status dulu agar sessionId terisi sebelum log dimuat terfilter per sesi.
   loadStatus().then(() => loadLogs());
   state.statusTimer = window.setInterval(loadStatus, 5000);
-  state.logTimer = window.setInterval(loadLogs, 3000);
+  state.logTimer = window.setInterval(loadLogs, 1500);
   document.addEventListener("visibilitychange", () => {
     if (!document.hidden) { loadStatus(); loadLogs(); }
   });

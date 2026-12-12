@@ -35,7 +35,7 @@
   <article class="card resource-card">
     <div class="card-head"><div><span class="card-kicker">Project</span><h2 data-bot-project>{{ status.project.file_count }} file</h2></div><span class="badge" data-tone="idle">{{ (status.project.total_bytes / 1048576)|round(2) }} MB</span></div>
     <p class="inline-hint">Runtime: <strong data-bot-runtime>{{ status.runtime }}</strong> · Entry: <strong data-bot-entry>{{ status.entry_point or 'otomatis' }}</strong></p>
-    <p class="inline-hint">Bot CPU: <span data-bot-cpu>{{ ('%.1f'|format(status.bot.cpu_percent)) ~ ' %' if status.bot.cpu_percent is not none else '—' }}</span> · RAM: <span data-bot-mem>{{ ('%.1f'|format(status.bot.mem_mb)) ~ ' MB' if status.bot.mem_mb is not none else '—' }}</span></p>
+    <p class="inline-hint">Bot CPU: <span data-bot-cpu>{{ ('%.1f'|format(status.bot.cpu_percent)) ~ ' %' if status.bot.cpu_percent is not none else '—' }}</span> · RAM: <span data-bot-mem>{{ ('%.1f'|format(status.bot.mem_mb)) ~ ' MB' if status.bot.mem_mb is not none else '—' }}</span>{% if status.bot.mem_percent is not none %} <span data-bot-mem-percent>({{ '%.1f'|format(status.bot.mem_percent) }}% dari RAM RDP)</span>{% endif %} · Node.js: <strong data-bot-node>{{ ('v' ~ status.bot.node_version ~ '.x (pilihan)') if status.bot.node_version else 'otomatis dari project/runner' }}</strong></p>
   </article>
 </section>
 
@@ -79,10 +79,23 @@
       <button class="btn btn-ghost" type="button" data-console-pause>Pause Scroll</button>
       <button class="btn btn-ghost" type="button" data-console-clear>Clear Tampilan</button>
       <button class="btn btn-ghost" type="button" data-console-copy>Copy Log</button>
+      <label class="inline-hint">Font
+        <select data-console-font aria-label="Ukuran font console">
+          <option value="12">S</option>
+          <option value="14" selected>M</option>
+          <option value="16">L</option>
+          <option value="18">XL</option>
+        </select>
+      </label>
     </div>
   </div>
   <div class="bot-console" data-bot-console aria-label="Log konsol bot" tabindex="0"></div>
+  <form class="bot-console-input" data-console-input-form>
+    <input type="text" data-console-input placeholder="Kirim teks ke stdin bot (mis. nomor WhatsApp), lalu Enter…" maxlength="1000" autocomplete="off" spellcheck="false" aria-label="Input console untuk bot">
+    <button class="btn btn-primary" type="submit" data-console-input-btn>Kirim</button>
+  </form>
   <p class="inline-hint" data-console-meta>Menunggu log dari Kocheng Runner…</p>
+  <p class="inline-hint" data-console-input-status aria-live="polite"></p>
 </section>
 
 <section class="card">

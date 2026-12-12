@@ -34,6 +34,19 @@
         <input type="text" name="entry_point" data-bot-entry-input value="{{ status.entry_point or '' }}" placeholder="mis. main.py atau bot/index.js" spellcheck="false">
         <span class="field-help">Kosongkan untuk deteksi otomatis (script start package.json, lalu index.js/main.py standar).</span>
       </label>
+      <label class="field">
+        <span class="field-label">Versi Node.js (project Node saja)</span>
+        <select name="node_version" data-bot-node-input>
+          <option value="auto" {% if not status.bot.node_version %}selected{% endif %}>Otomatis (sesuai kebutuhan project/runner)</option>
+          <option value="20" {% if status.bot.node_version == 20 %}selected{% endif %}>Node.js 20 — EOL Apr 2026 (tidak lagi didukung keamanan)</option>
+          <option value="21" {% if status.bot.node_version == 21 %}selected{% endif %}>Node.js 21 — EOL Jun 2024 (tidak lagi didukung)</option>
+          <option value="22" {% if status.bot.node_version == 22 %}selected{% endif %}>Node.js 22 LTS — didukung hingga Apr 2027</option>
+          <option value="23" {% if status.bot.node_version == 23 %}selected{% endif %}>Node.js 23 — EOL Jun 2025 (tidak lagi didukung)</option>
+          <option value="24" {% if status.bot.node_version == 24 %}selected{% endif %}>Node.js 24 LTS — didukung hingga Apr 2028</option>
+          <option value="25" {% if status.bot.node_version == 25 %}selected{% endif %}>Node.js 25 — EOL Jun 2026 (tidak lagi didukung)</option>
+        </select>
+        <span class="field-help">Versi tersimpan per bot. Mengubahnya menghentikan bot dengan aman; dependency dipasang ulang hanya bila versi aktif berubah. Runtime yang belum ada di runner diunduh sekali lalu dipakai ulang dari cache.</span>
+      </label>
       <label class="checkbox-field">
         <input type="checkbox" name="auto_start" value="1" data-bot-autostart-input {% if status.auto_start %}checked{% endif %}>
         <span><strong>Auto Start</strong><span>Jalankan bot otomatis setelah Kocheng Runner terhubung pada sesi RDP baru.</span></span>

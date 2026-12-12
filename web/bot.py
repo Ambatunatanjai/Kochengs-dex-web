@@ -514,6 +514,8 @@ def _status_payload(user) -> dict[str, Any]:
             "error": config["bot_error"],
             "cpu_percent": config["bot_cpu_percent"],
             "mem_mb": config["bot_mem_mb"],
+            "mem_percent": config["bot_mem_percent"] if "bot_mem_percent" in config.keys() else None,
+            "node_version": config["node_version"] if "node_version" in config.keys() else None,
         },
         "agent": {
             "online": _agent_online(agent),
@@ -619,12 +621,61 @@ def api_bot_config():
     if "auto_start" in data:
         raw = data.get("auto_start")
         auto_start = raw if isinstance(raw, bool) else str(raw).strip().lower() in {"1", "true", "on", "yes"}
+    node_version = current["node_version"] if "node_version" in current.keys() else None
+    node_version_changed = False
+    if "node_version" in data:
+        raw_version = data.get("node_version")
+        if raw_version in (None, "", "auto"):
+            new_version = None
+        else:
+            try:
+                new_version = int(raw_version)
+            except (TypeError, ValueError):
+                raise rdp.ConfigError("Versi Node.js tidak valid. Pilihan: Otomatis, 20, 21, 22, 23, 24, 25.")
+            if new_version not in {20, 21, 22, 23, 24, 25}:
+                raise rdp.ConfigError("Versi Node.js tidak valid. Pilihan: Otomatis, 20, 21, 22, 23, 24, 25.")
+        node_version_changed = new_version != node_version
+        node_version = new_version
     db.execute(
-        "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, updated_at = ? WHERE user_id = ?",
-        (runtime, entry, 1 if auto_start else 0, db.iso(), user_id),
+        "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, node_version = ?, updated_at = ? WHERE user_id = ?",
+        (runtime, entry, 1 if auto_start else 0, node_version, db.iso(), user_id),
     )
-    security.audit("bot_config_saved", f"runtime={runtime} entry={entry or '-'} auto_start={auto_start}")
-    return jsonify({"ok": True, "message": "Konfigurasi bot disimpan.", **_status_payload(g.user)})
+    security.audit(
+        "bot_config_saved",
+        f"runtime={runtime} entry={entry or '-'} auto_start={auto_start} node_version={node_version or 'auto'}",
+    )
+    message = "Konfigurasi bot disimpan."
+    if node_version_changed:
+        # Ganti versi Node: hentikan bot secara aman lewat antrean command
+        # biasa. Dependency tidak dihapus di sini; Runner akan memasang
+        # ulang hanya bila fingerprint (termasuk versi Node aktif) berubah
+        # pada Start berikutnya.
+        session = _active_session(user_id)
+        stopped = False
+        if session is not None:
+            agent = agent_tokens.token_for_session(int(session["id"]))
+            if agent is not None and agent["status"] == "active" and _agent_online(agent, within_seconds=90):
+                if current["bot_status"] in {"running", "starting"}:
+                    db.execute(
+                        "INSERT INTO bot_commands (user_id, session_id, type, status, created_at) "
+                        "VALUES (?, ?, 'stop', 'pending', ?)",
+                        (user_id, int(session["id"]), db.iso()),
+                    )
+                    db.execute(
+                        "UPDATE bot_configs SET bot_status = 'stopping', updated_at = ? WHERE user_id = ?",
+                        (db.iso(), user_id),
+                    )
+                    stopped = True
+        if stopped:
+            message = (
+                f"Versi Node.js diubah ke {node_version or 'otomatis'}. Bot sedang dihentikan dengan aman; "
+                "tekan Start Bot untuk memasang/menjalankan dengan versi baru."
+            )
+        else:
+            message = (
+                f"Versi Node.js diubah ke {node_version or 'otomatis'} dan berlaku pada Start berikutnya."
+            )
+    return jsonify({"ok": True, "message": message, **_status_payload(g.user)})
 
 
 @bp.post("/api/bot/command")
@@ -721,6 +772,43 @@ def api_bot_command():
     return jsonify(
         {"ok": True, "command_id": command_id, "message": f"Perintah {ctype} dikirim ke Kocheng Runner."}
     ), 202
+
+
+@bp.post("/api/bot/console-input")
+@security.login_required
+@limiter.limit("60 per minute")
+@api_errors
+def api_bot_console_input():
+    """Kirim teks pengguna ke stdin proses bot milik pengguna ini saja.
+
+    Input hanya diantrekan (tabel khusus per sesi); Runner yang terhubung
+    ke sesi tersebut menulisnya langsung ke stdin child process bot.
+    Tidak ada shell yang terlibat di jalur mana pun.
+    """
+    data = request.get_json(silent=True) or {}
+    text = str(data.get("text") or "")
+    if len(text) > 1000:
+        raise rdp.ConfigError("Input console terlalu panjang (maksimal 1000 karakter).")
+    text = text.rstrip("\r\n")
+    if not text.strip():
+        raise rdp.ConfigError("Input console kosong.")
+    user_id = int(g.user["id"])
+    session = _active_session(user_id)
+    if session is None:
+        raise rdp.ConfigError("RDP belum aktif; input console tidak dapat dikirim.")
+    config = _ensure_bot_config(user_id)
+    if config["bot_status"] not in {"running", "starting"}:
+        raise rdp.ConfigError("Bot tidak sedang berjalan; input console tidak dikirim.")
+    agent = agent_tokens.token_for_session(int(session["id"]))
+    if agent is None or agent["status"] != "active" or not _agent_online(agent, within_seconds=90):
+        raise rdp.ConfigError("Kocheng Runner belum terhubung pada sesi ini; input console tidak dikirim.")
+    cursor = db.execute(
+        "INSERT INTO bot_stdin_queue (user_id, session_id, text, created_at) VALUES (?, ?, ?, ?)",
+        (user_id, int(session["id"]), text, db.iso()),
+    )
+    # Isi input (mis. nomor telepon) tidak dicatat ke audit log.
+    security.audit("bot_console_input_queued", f"len={len(text)} queue={int(cursor.lastrowid)}")
+    return jsonify({"ok": True, "id": int(cursor.lastrowid), "message": "Input dikirim ke bot."}), 202
 
 
 @bp.get("/api/bot/logs")
@@ -1083,6 +1171,7 @@ def _agent_config_payload(user_id: int) -> dict[str, Any]:
         "runtime": config["runtime"],
         "entry_point": config["entry_point"],
         "auto_start": bool(config["auto_start"]),
+        "node_version": config["node_version"] if "node_version" in config.keys() else None,
         "project_subdir": PROJECT_SUBDIR,
     }
 
@@ -1141,10 +1230,29 @@ def agent_poll():
             (db.iso(), int(command["id"])),
         )
         delivered.append({"id": int(command["id"]), "type": command["type"]})
+    # Input console (stdin bot) untuk sesi ini: ditandai terkirim saat
+    # diambil Runner, sama seperti semantik command. Isolasi per sesi
+    # dijamin oleh filter session_id di sini dan saat pengantrean.
+    inputs: list[dict[str, Any]] = []
+    try:
+        pending_inputs = db.query_all(
+            "SELECT id, text FROM bot_stdin_queue WHERE session_id = ? AND delivered_at IS NULL "
+            "ORDER BY id ASC LIMIT 5",
+            (int(row["session_id"]),),
+        )
+    except Exception:
+        pending_inputs = []
+    for item in pending_inputs:
+        db.execute(
+            "UPDATE bot_stdin_queue SET delivered_at = ? WHERE id = ? AND delivered_at IS NULL",
+            (db.iso(), int(item["id"])),
+        )
+        inputs.append({"id": int(item["id"]), "text": item["text"]})
     return jsonify(
         {
             "ok": True,
             "commands": delivered,
+            "inputs": inputs,
             "config": _agent_config_payload(int(row["user_id"])),
             "server_time": db.iso(),
         }
@@ -1464,7 +1572,11 @@ def _apply_bot_status(user_id: int, status_data: dict[str, Any]) -> None:
             pass
     if "error" in status_data:
         updates["bot_error"] = (str(status_data["error"])[:500] or None) if status_data["error"] else None
-    for key, column in (("cpu_percent", "bot_cpu_percent"), ("mem_mb", "bot_mem_mb")):
+    for key, column in (
+        ("cpu_percent", "bot_cpu_percent"),
+        ("mem_mb", "bot_mem_mb"),
+        ("mem_percent", "bot_mem_percent"),
+    ):
         if status_data.get(key) is not None:
             try:
                 updates[column] = float(status_data[key])
@@ -1497,7 +1609,7 @@ def agent_events():
         if not line:
             continue
         stream = str(item.get("stream") or "stdout")
-        if stream not in {"stdout", "stderr", "system"}:
+        if stream not in {"stdout", "stderr", "system", "user"}:
             stream = "stdout"
         if line.startswith("[DEPS-PROGRESS] "):
             try:
