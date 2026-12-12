@@ -1617,6 +1617,16 @@ def _provision(app, user_id: int, session_id: int) -> None:
             "PERSISTENT_SYNC_MINUTES",
             str(int(_cfg("PERSISTENT_SYNC_MINUTES", 5) or 5)),
         )
+        # File mirip-secret (mis. .env bot) hanya boleh snapshot ke GitHub
+        # bila repository privat; repo publik tidak pernah menerimanya
+        # (storage panel tetap sumber kebenaran file tersebut).
+        client.set_secret(
+            full_name,
+            "PERSISTENT_INCLUDE_SECRETS",
+            "1"
+            if (run_persistent and str(_col(config, "repo_visibility", "private") or "private").lower() != "public")
+            else "0",
+        )
         client.set_actions_workflow_permissions(full_name)
         db.add_activity(
             user_id,

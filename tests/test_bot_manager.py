@@ -434,6 +434,195 @@ def test_runner_instance_id_stable_and_stream_timeout(tmp_path):
     assert time.monotonic() - started < 15
 
 
+def _load_runner_module():
+    agent_path = Path(__file__).resolve().parent.parent / "rdp" / "agent" / "koch-runner.py"
+    return SourceFileLoader("koch_runner_progress", str(agent_path)).load_module()
+
+
+def _make_runner(module, tmp_path):
+    return module.KochRunner(
+        {
+            "panel_url": "https://panel.contoh.test",
+            "token": "uji",
+            "config_dir": str(tmp_path / "cfg"),
+            "project_dir": str(tmp_path / "proj"),
+        }
+    )
+
+
+def _drain_progress(runner):
+    payloads = []
+    for item in runner._drain_logs():
+        line = item["line"]
+        if line.startswith("[DEPS-PROGRESS] "):
+            payloads.append(json.loads(line[len("[DEPS-PROGRESS] ") :]))
+    return payloads
+
+
+def test_lockfile_totals_and_installed_counters(tmp_path):
+    module = _load_runner_module()
+    proj = tmp_path / "nodeproj"
+    proj.mkdir()
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "packages": {
+                    "": {"dependencies": {"a": "1"}},
+                    "node_modules/a": {},
+                    "node_modules/@scope/b": {},
+                    "node_modules/a/node_modules/c": {},
+                    "node_modules/c": {},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    total, kind = module._lockfile_total_packages(proj, "node")
+    assert total == 3 and kind == "package-lock.json"  # a, @scope/b, c (nested c dedup)
+
+    (proj / "node_modules" / "@scope" / "b").mkdir(parents=True)
+    (proj / "node_modules" / "a").mkdir(parents=True)
+    (proj / "node_modules" / ".bin").mkdir()
+    assert module._installed_package_names(proj, "node") == {"a", "@scope/b"}
+
+    pyproj = tmp_path / "pyproj"
+    pyproj.mkdir()
+    (pyproj / "requirements.txt").write_text(
+        "# komentar\nrequests>=2\n\nflask\n-r other.txt\n--extra-index-url https://x\n", encoding="utf-8"
+    )
+    total, kind = module._lockfile_total_packages(pyproj, "python")
+    assert total == 2 and kind == "requirements.txt"
+
+    site = pyproj / ".venv" / "Lib" / "site-packages"
+    (site / "requests-2.32.0.dist-info").mkdir(parents=True)
+    (site / "flask").mkdir()
+    assert module._installed_package_names(pyproj, "python") == {"requests", "flask"}
+
+
+def test_deps_progress_payload_honest_math():
+    module = _load_runner_module()
+    p = module.deps_progress_payload("node", 0, 30, None, 0, "installing")
+    assert p["percent"] == 0 and p["eta_s"] is None  # belum ada laju terukur
+    p = module.deps_progress_payload("node", 18, 30, "whatsapp-web.js", 135, "installing")
+    assert p["percent"] == 60
+    assert p["eta_s"] == 90  # 135/18 × sisa 12 dari laju aktual
+    p = module.deps_progress_payload("node", 30, 30, "x", 100, "installing")
+    assert p["percent"] == 99  # tidak pernah 100 saat masih installing
+    p = module.deps_progress_payload("python", 5, None, "requests", 50, "installing")
+    assert p["percent"] is None and p["eta_s"] is None  # total tak diketahui
+    p = module.deps_progress_payload("node", 3, 10, "x", 30, "failed")
+    assert p["percent"] == 30  # gagal tidak mengklaim selesai
+    p = module.deps_progress_payload("node", 10, 10, "x", 30, "success")
+    assert p["percent"] == 100 and p["eta_s"] == 0
+
+
+def test_run_install_with_progress_success_and_failure(tmp_path):
+    import sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "package.json").write_text('{"dependencies": {"a": "1", "b": "1"}}', encoding="utf-8")
+    (proj / "node_modules" / "a").mkdir(parents=True)
+
+    create_b = "import pathlib; pathlib.Path('node_modules/b').mkdir(parents=True, exist_ok=True)"
+    code = runner._run_install_with_progress([sys.executable, "-c", create_b], proj, "node")
+    assert code == 0
+    payloads = _drain_progress(runner)
+    assert payloads, "progres harus ter-stream saat instalasi berjalan"
+    assert all(not (p["percent"] == 100 and p["status"] == "installing") for p in payloads)
+    assert payloads[0]["status"] == "installing" and payloads[0]["total_packages"] == 2
+    assert payloads[0]["done_packages"] == 1 and payloads[0]["percent"] == 50
+    assert payloads[-1]["status"] == "success" and payloads[-1]["percent"] == 100
+    assert payloads[-1]["done_packages"] == 2
+
+    runner._drain_logs()
+    code = runner._run_install_with_progress([sys.executable, "-c", "raise SystemExit(3)"], proj, "node")
+    assert code == 3
+    failed = _drain_progress(runner)
+    assert failed[-1]["status"] == "failed" and failed[-1]["percent"] != 100
+
+
+def test_ensure_deps_skips_when_state_matches_without_progress(tmp_path):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True)
+    (proj / "package.json").write_text('{"dependencies": {"a": "1"}}', encoding="utf-8")
+    state_dir = proj / "node_modules"
+    state_dir.mkdir()
+    (state_dir / ".koch-state.json").write_text(
+        json.dumps({"hash": module.deps_manifest_hash(proj, "node"), "runtime": "node"}), encoding="utf-8"
+    )
+    runner.ensure_deps("node")
+    lines = [item["line"] for item in runner._drain_logs()]
+    assert any("sudah tersedia" in line for line in lines)
+    assert not any(line.startswith("[DEPS-PROGRESS]") for line in lines)
+
+
+def test_ensure_deps_without_manifests_skips_install(tmp_path):
+    import sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True)
+    runner.ensure_deps("node")  # tanpa package.json: skip, tanpa progres
+    lines = [item["line"] for item in runner._drain_logs()]
+    assert any("package.json tidak ditemukan" in line for line in lines)
+    assert not any(line.startswith("[DEPS-PROGRESS]") for line in lines)
+
+    # Python tanpa requirements/pyproject: venv dibuat, instalasi dilewati.
+    runner.ensure_deps("python")
+    lines = [item["line"] for item in runner._drain_logs()]
+    assert (proj / ".venv" / ("Scripts/python.exe" if sys.platform.startswith("win") else "bin/python")).exists() or (
+        proj / ".venv"
+    ).is_dir()
+    assert any("melewati instalasi dependency" in line for line in lines)
+    assert not any(line.startswith("[DEPS-PROGRESS]") for line in lines)
+
+
+def test_preserve_runtime_state_across_deploy(tmp_path):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    old = runner.project_dir
+    (old / ".wwebjs_auth" / "session").mkdir(parents=True)
+    (old / ".wwebjs_auth" / "session" / "creds.json").write_text("sesi", encoding="utf-8")
+    (old / "data").mkdir()
+    (old / "data" / "bot.db").write_text("db", encoding="utf-8")
+    (old / "stale.txt").write_text("sudah dihapus dari file manager", encoding="utf-8")
+    (old / "node_modules" / "pkg").mkdir(parents=True)
+    (old / "node_modules" / "pkg" / "index.js").write_text("x", encoding="utf-8")
+
+    staging = tmp_path / "staging"
+    (staging).mkdir()
+    (staging / "main.py").write_text("baru", encoding="utf-8")
+    preserved = runner._preserve_runtime_state(staging, {"main.py"})
+    assert ".wwebjs_auth/session/creds.json" in preserved
+    assert "data/bot.db" in preserved
+    assert "stale.txt" not in preserved
+    assert not any(p.startswith("node_modules") for p in preserved)
+    assert (staging / ".wwebjs_auth" / "session" / "creds.json").is_file()
+
+
+def test_bot_start_stop_single_process(tmp_path):
+    import sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    runner.project_dir.mkdir(parents=True, exist_ok=True)
+    sleeper = [sys.executable, "-c", "import time; time.sleep(30)"]
+    runner.start_bot(sleeper, "python", "sleeper")
+    assert runner.bot_running()
+    first_pid = runner._bot_proc.pid
+    runner.start_bot(sleeper, "python", "sleeper")  # kedua: tidak membuat proses baru
+    assert runner.bot_running() and runner._bot_proc.pid == first_pid
+    runner.stop_bot()
+    assert not runner.bot_running()
+    assert runner._bot_proc is None
+
+
 def test_bot_config_validation(app, client, fake_github):
     user_id, csrf = login_client(app, client)
     save_config(client, csrf=csrf, rdp_password=PASSWORD)

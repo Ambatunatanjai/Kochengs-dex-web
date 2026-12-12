@@ -1614,6 +1614,8 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .bot-console-line.is-stderr { color: #fda4af; }
 .bot-console-line.is-system { color: var(--accent-2); }
 .bot-console-line.is-stdout { color: #cbd5e1; }
+.deps-progress-bar { margin: 8px 0 10px; }
+.deps-progress-bar > span { transition: width 0.8s ease; }
 .fm-crumbs { display: flex; align-items: center; gap: 2px; flex-wrap: wrap; margin-bottom: 14px; }
 .fm-crumb { padding: 4px 8px; }
 .fm-crumb-sep { color: var(--muted-2); }

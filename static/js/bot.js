@@ -52,6 +52,8 @@
     const currentSessionId = data.session?.id ?? null;
     if (state.sessionId !== null && currentSessionId !== state.sessionId) {
       if (el.console) el.console.innerHTML = "";
+      const depsCard = document.querySelector("[data-deps-progress-card]");
+      if (depsCard) depsCard.hidden = true;
       state.sinceId = 0;
       setText("[data-console-meta]", "Sesi RDP berganti. Menunggu log Kocheng Runner pada sesi ini…");
     }
@@ -146,7 +148,62 @@
     } catch (e) { /* dijaga oleh polling berikutnya */ }
   }
 
+  function fmtDuration(seconds) {
+    if (seconds == null || Number.isNaN(Number(seconds))) return null;
+    const total = Math.max(0, Math.round(Number(seconds)));
+    const h = Math.floor(total / 3600), m = Math.floor((total % 3600) / 60), s = total % 60;
+    const mm = h > 0 ? String(m).padStart(2, "0") : String(m).padStart(2, "0");
+    return `${String(h).padStart(2, "0")}:${mm}:${String(s).padStart(2, "0")}`;
+  }
+
+  // Progres instalasi dependency dari payload runner [DEPS-PROGRESS] {...}:
+  // persen hanya bila runner mengetahui total paket (lockfile/manifest),
+  // ETA hanya bila runner mengirim angka dari laju aktual. Baris ini
+  // tidak pernah ditampilkan sebagai log console biasa.
+  function renderDepsProgress(p) {
+    const card = document.querySelector("[data-deps-progress-card]");
+    if (!card || !p) return;
+    const status = p.status || "installing";
+    card.hidden = false;
+    setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : "INSTALLING DEPENDENCIES");
+    setText("[data-deps-runtime]", p.runtime === "python" ? "Python" : p.runtime === "node" ? "Node.js" : "Dependency");
+    const badge = document.querySelector("[data-deps-status]");
+    if (badge) {
+      badge.dataset.tone = status === "success" ? "ok" : status === "failed" ? "error" : "active";
+      badge.textContent = status === "success" ? "Berhasil" : status === "failed" ? "Gagal" : "Installing…";
+    }
+    const wrap = document.querySelector("[data-deps-bar-wrap]");
+    const bar = document.querySelector("[data-deps-bar]");
+    let pct = typeof p.percent === "number" ? p.percent : null;
+    if (pct !== null && status === "installing") pct = Math.min(99, pct);
+    if (pct === null) {
+      if (wrap) wrap.style.display = "none";
+      setText("[data-deps-percent-label]", "total paket belum diketahui dari lockfile/manifest");
+    } else {
+      if (wrap) wrap.style.display = "";
+      if (bar) bar.style.width = `${pct}%`;
+      if (wrap) wrap.setAttribute("aria-valuenow", String(pct));
+      const filled = Math.round((pct / 100) * 20);
+      setText("[data-deps-percent-label]", `[${"█".repeat(filled)}${"░".repeat(Math.max(0, 20 - filled))}] ${pct}%`);
+    }
+    setText("[data-deps-packages]", p.total_packages != null ? `Package: ${p.done_packages ?? 0} / ${p.total_packages}` : `Package terpasang: ${p.done_packages ?? 0} (total belum tersedia)`);
+    setText("[data-deps-current]", p.current_package ? `Sedang memasang: ${p.current_package}` : status === "installing" ? "Sedang memasang: memeriksa paket…" : "");
+    const elapsed = fmtDuration(p.elapsed_s);
+    setText("[data-deps-elapsed]", elapsed ? `Waktu berjalan: ${elapsed}` : "");
+    const eta = fmtDuration(p.eta_s);
+    setText("[data-deps-eta]", eta ? `Estimasi selesai: ± ${eta}` : "Estimasi selesai: Estimasi belum tersedia");
+    if (state.depsHideTimer) { clearTimeout(state.depsHideTimer); state.depsHideTimer = null; }
+    if (status === "success") {
+      state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 3000);
+    }
+  }
+
   function appendLine(item) {
+    const rawLine = item.line || "";
+    if (rawLine.startsWith("[DEPS-PROGRESS] ")) {
+      try { renderDepsProgress(JSON.parse(rawLine.slice("[DEPS-PROGRESS] ".length))); } catch { /* payload rusak diabaikan */ }
+      return;
+    }
     const row = document.createElement("div");
     row.className = `bot-console-line is-${item.stream || "stdout"}`;
     const time = document.createElement("span");
