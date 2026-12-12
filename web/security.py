@@ -37,6 +37,7 @@ PUBLIC_ENDPOINTS = {
     "bot.agent_config",
     "bot.agent_events",
     "bot.agent_result",
+    "bot.agent_deps_grace",
     # Arsip persistent RDP diunduh/diunggah runner dengan token agent
     # (bukan cookie), sehingga CSRF cookie tidak relevan; handler tetap
     # memverifikasi token sesi sebelum menyentuh data.

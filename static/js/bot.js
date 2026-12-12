@@ -140,6 +140,12 @@
       if (disabled && reason && !reasons.includes(reason)) reasons.push(reason);
     });
     setText("[data-bot-command-reason]", reasons.join(" "));
+    // Status instalasi persisten dari backend: kartu progres pulih setelah
+    // refresh/login kembali tanpa bergantung pada baris log yang kebetulan
+    // masih ada di jendela polling.
+    if (data.deps) {
+      renderDepsProgress(data.deps);
+    }
   }
 
   async function loadStatus() {
@@ -165,12 +171,12 @@
     if (!card || !p) return;
     const status = p.status || "installing";
     card.hidden = false;
-    setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : "INSTALLING DEPENDENCIES");
+    setText("[data-deps-title]", status === "success" ? "DEPENDENCY INSTALLATION COMPLETE" : status === "failed" ? "DEPENDENCY INSTALLATION FAILED" : status === "interrupted" ? "DEPENDENCY INSTALLATION INTERRUPTED" : "INSTALLING DEPENDENCIES");
     setText("[data-deps-runtime]", p.runtime === "python" ? "Python" : p.runtime === "node" ? "Node.js" : "Dependency");
     const badge = document.querySelector("[data-deps-status]");
     if (badge) {
-      badge.dataset.tone = status === "success" ? "ok" : status === "failed" ? "error" : "active";
-      badge.textContent = status === "success" ? "Berhasil" : status === "failed" ? "Gagal" : "Installing…";
+      badge.dataset.tone = status === "success" ? "ok" : status === "failed" || status === "interrupted" ? "error" : "active";
+      badge.textContent = status === "success" ? "Berhasil" : status === "failed" ? "Gagal" : status === "interrupted" ? "Terhenti" : "Installing…";
     }
     const wrap = document.querySelector("[data-deps-bar-wrap]");
     const bar = document.querySelector("[data-deps-bar]");
@@ -187,11 +193,19 @@
       setText("[data-deps-percent-label]", `[${"█".repeat(filled)}${"░".repeat(Math.max(0, 20 - filled))}] ${pct}%`);
     }
     setText("[data-deps-packages]", p.total_packages != null ? `Package: ${p.done_packages ?? 0} / ${p.total_packages}` : `Package terpasang: ${p.done_packages ?? 0} (total belum tersedia)`);
-    setText("[data-deps-current]", p.current_package ? `Sedang memasang: ${p.current_package}` : status === "installing" ? "Sedang memasang: memeriksa paket…" : "");
+    // current_package adalah paket yang paling baru terdeteksi muncul di
+    // disk, BUKAN klaim paket yang sedang diunduh npm saat ini. Bila
+    // hitungan sudah mencapai total tetapi proses belum keluar, npm
+    // masih menautkan paket/bin — tampilkan tahap itu secara jujur.
+    const finalizing = status === "installing" && p.total_packages != null && (p.done_packages ?? 0) >= p.total_packages;
+    setText("[data-deps-current]", finalizing ? "Menyelesaikan instalasi (menautkan paket)…" : p.current_package ? `Paket terakhir terdeteksi: ${p.current_package}` : status === "installing" ? "Sedang memasang: memeriksa paket…" : "");
     const elapsed = fmtDuration(p.elapsed_s);
     setText("[data-deps-elapsed]", elapsed ? `Waktu berjalan: ${elapsed}` : "");
     const eta = fmtDuration(p.eta_s);
-    setText("[data-deps-eta]", eta ? `Estimasi selesai: ± ${eta}` : "Estimasi selesai: Estimasi belum tersedia");
+    setText("[data-deps-eta]", status === "installing" ? (eta ? `Estimasi selesai: ± ${eta}` : "Estimasi selesai: Estimasi belum tersedia") : "");
+    setText("[data-deps-error]", status === "failed" || status === "interrupted" ? (p.error ? `Penyebab: ${p.error}` : status === "interrupted" ? "Penyebab: instalasi terhenti sebelum selesai (sesi/proses berakhir)." : "") : "");
+    const retryWrap = document.querySelector("[data-deps-retry-wrap]");
+    if (retryWrap) retryWrap.hidden = !(status === "failed" || status === "interrupted");
     if (state.depsHideTimer) { clearTimeout(state.depsHideTimer); state.depsHideTimer = null; }
     if (status === "success") {
       state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 3000);
@@ -409,6 +423,13 @@
 
   document.querySelectorAll("[data-bot-command]").forEach((b) => {
     b.addEventListener("click", () => sendCommand(b.dataset.botCommand, b));
+  });
+
+  // Retry instalasi: perintah Start menjalankan ulang pemeriksaan
+  // dependency di Runner (instalasi hanya bila belum lengkap/hash
+  // berubah), jadi retry aman dan tidak menginstal ulang yang sudah ada.
+  document.querySelector("[data-deps-retry]")?.addEventListener("click", (event) => {
+    sendCommand("start", event.currentTarget);
   });
 
   document.querySelector("[data-bot-config-form]")?.addEventListener("submit", async (event) => {

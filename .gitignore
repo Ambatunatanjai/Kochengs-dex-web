@@ -28,6 +28,7 @@ logs/
 # Local tooling artifacts (not part of the deployed app)
 uv.lock
 graphify-out/
+deps-status.json
 
 # Editor / OS
 .vscode/

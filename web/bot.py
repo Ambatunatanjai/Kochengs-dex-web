@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import json
 import re
 import shutil
 import zipfile
@@ -385,6 +386,7 @@ def _reap_stale_bot_commands(user_id: int, active_session_id: int | None) -> set
             )
             reaped.add(int(row["id"]))
     if reaped:
+        _mark_deps_interrupted(user_id, "Sesi RDP berakhir atau perintah bot macet saat instalasi dependency masih berjalan.")
         # Status bot transien tanpa command aktif di sesi berjalan tidak
         # punya pemilik; jangan biarkan 'starting' abadi. Bila sesi mati,
         # proses bot ikut mati bersama VM sesi.
@@ -555,6 +557,7 @@ def _status_payload(user) -> dict[str, Any]:
         "persistent_enabled": bool(persistent["enabled"]),
         "project": {"file_count": file_count, "total_bytes": total_bytes},
         "commands": [dict(c) for c in commands],
+        "deps": _deps_payload(user_id, config, session=session, agent=agent, active_command=active_command),
     }
 
 
@@ -1318,6 +1321,122 @@ def agent_persistent_upload():
     )
 
 
+_DEPS_STATUSES = {"installing", "success", "failed", "interrupted"}
+_DEPS_GRACE_MAX_MINUTES = 15
+_DEPS_STALE_SECONDS = 180
+
+
+def _deps_int(value: Any) -> int | None:
+    try:
+        return int(value) if value is not None else None
+    except (TypeError, ValueError):
+        return None
+
+
+def _record_deps_progress(user_id: int, payload: Any) -> None:
+    """Simpan progres instalasi dependency dari payload [DEPS-PROGRESS].
+
+    Payload berasal dari KochRunner yang membaca filesystem runner secara
+    nyata. Status akhir hanya ditulis Runner setelah package manager benar
+    berjalan; panel tidak pernah menyimpulkan sukses dari angka paket.
+    """
+    if not isinstance(payload, dict):
+        return
+    status = str(payload.get("status") or "").strip().lower()
+    if status not in _DEPS_STATUSES:
+        return
+    config = _ensure_bot_config(user_id)
+    updates: dict[str, Any] = {"deps_status": status, "deps_updated_at": db.iso()}
+    if status == "installing" and config["deps_status"] != "installing":
+        # Instalasi baru: kuota grace dimulai lagi untuk instalasi ini.
+        updates["deps_started_at"] = db.iso()
+        updates["deps_grace_minutes"] = 0
+        updates["deps_exit_code"] = None
+        updates["deps_error"] = None
+    if payload.get("runtime") in {"node", "python"}:
+        updates["deps_runtime"] = payload["runtime"]
+    updates["deps_done_packages"] = _deps_int(payload.get("done_packages"))
+    updates["deps_total_packages"] = _deps_int(payload.get("total_packages"))
+    percent = _deps_int(payload.get("percent"))
+    updates["deps_percent"] = max(0, min(100, percent)) if percent is not None else None
+    updates["deps_current_package"] = (str(payload.get("current_package") or "")[:200] or None)
+    updates["deps_elapsed_s"] = _deps_int(payload.get("elapsed_s"))
+    updates["deps_eta_s"] = _deps_int(payload.get("eta_s"))
+    if "exit_code" in payload:
+        updates["deps_exit_code"] = _deps_int(payload.get("exit_code"))
+    if payload.get("error"):
+        updates["deps_error"] = str(payload["error"])[:500]
+    elif status == "success":
+        updates["deps_error"] = None
+    assignments = ", ".join(f"{col} = ?" for col in updates)
+    db.execute(
+        f"UPDATE bot_configs SET {assignments}, updated_at = ? WHERE user_id = ?",
+        (*updates.values(), db.iso(), user_id),
+    )
+
+
+def _mark_deps_interrupted(user_id: int, reason: str) -> None:
+    db.execute(
+        "UPDATE bot_configs SET deps_status = 'interrupted', deps_error = ?, deps_updated_at = ?, updated_at = ? "
+        "WHERE user_id = ? AND deps_status = 'installing'",
+        (str(reason)[:500], db.iso(), db.iso(), user_id),
+    )
+
+
+def _deps_payload(user_id: int, config, *, session, agent, active_command) -> dict[str, Any] | None:
+    """Status instalasi dependency untuk UI, termasuk status basi yang jujur.
+
+    Runner yang mati di tengah instalasi tidak pernah mengirim payload
+    akhir, jadi status 'installing' yang tersimpan tidak boleh ditampilkan
+    selamanya: bila agent tidak lagi online secara wajar ATAU tidak ada
+    command aktif pada sesi berjalan ATAU payload terakhir sudah terlalu
+    tua, status diturunkan menjadi 'interrupted' (sekali, persisten).
+    """
+    if config is None or "deps_status" not in config.keys() or not config["deps_status"]:
+        return None
+    status = str(config["deps_status"])
+    error = config["deps_error"] if "deps_error" in config.keys() else None
+    if status == "installing":
+        updated = db.parse_iso(config["deps_updated_at"]) if "deps_updated_at" in config.keys() else None
+        updated_age = (db.utcnow() - updated).total_seconds() if updated else None
+        agent_fresh = _agent_online(agent, within_seconds=120)
+        reason = None
+        if session is None:
+            reason = "Sesi RDP berakhir saat instalasi dependency masih berjalan; instalasi terhenti sebelum selesai."
+        elif active_command is None:
+            reason = "Perintah bot tidak lagi aktif di Kocheng Runner saat instalasi dependency dilaporkan berjalan."
+        elif not agent_fresh:
+            reason = "Kocheng Runner berhenti memberi kabar saat instalasi dependency masih berjalan; instalasi dianggap terhenti."
+        elif updated_age is not None and updated_age > _DEPS_STALE_SECONDS:
+            reason = "Tidak ada kabar progres instalasi dari Kocheng Runner; instalasi dianggap terhenti."
+        if reason:
+            _mark_deps_interrupted(user_id, reason)
+            status = "interrupted"
+            error = reason
+    percent = _deps_int(config["deps_percent"]) if "deps_percent" in config.keys() else None
+    done = _deps_int(config["deps_done_packages"]) if "deps_done_packages" in config.keys() else None
+    total = _deps_int(config["deps_total_packages"]) if "deps_total_packages" in config.keys() else None
+    if status == "installing" and percent is not None:
+        percent = min(99, percent)
+    if status in {"failed", "interrupted"} and percent is not None:
+        percent = min(99, percent)
+    return {
+        "status": status,
+        "runtime": config["deps_runtime"] if "deps_runtime" in config.keys() else None,
+        "done_packages": done,
+        "total_packages": total,
+        "percent": percent,
+        "current_package": config["deps_current_package"] if "deps_current_package" in config.keys() else None,
+        "elapsed_s": _deps_int(config["deps_elapsed_s"]) if "deps_elapsed_s" in config.keys() else None,
+        "eta_s": _deps_int(config["deps_eta_s"]) if "deps_eta_s" in config.keys() else None,
+        "exit_code": _deps_int(config["deps_exit_code"]) if "deps_exit_code" in config.keys() else None,
+        "error": error,
+        "started_at": config["deps_started_at"] if "deps_started_at" in config.keys() else None,
+        "updated_at": config["deps_updated_at"] if "deps_updated_at" in config.keys() else None,
+        "grace_used_minutes": int(config["deps_grace_minutes"] or 0) if "deps_grace_minutes" in config.keys() else 0,
+    }
+
+
 def _apply_bot_status(user_id: int, status_data: dict[str, Any]) -> None:
     updates: dict[str, Any] = {}
     bot_status = str(status_data.get("bot_status") or "").strip().lower()
@@ -1372,6 +1491,11 @@ def agent_events():
         stream = str(item.get("stream") or "stdout")
         if stream not in {"stdout", "stderr", "system"}:
             stream = "stdout"
+        if line.startswith("[DEPS-PROGRESS] "):
+            try:
+                _record_deps_progress(user_id, json.loads(line[len("[DEPS-PROGRESS] "):]))
+            except (ValueError, TypeError):
+                pass
         db.execute(
             "INSERT INTO bot_logs (user_id, session_id, ts, stream, line, created_at) VALUES (?, ?, ?, ?, ?, ?)",
             (user_id, int(row["session_id"]), str(item.get("ts") or "")[:64] or None, stream, line, now),
@@ -1426,4 +1550,73 @@ def agent_result():
             "UPDATE bot_configs SET bot_status = 'error', bot_error = ?, updated_at = ? WHERE user_id = ?",
             (error or "Perintah agent gagal.", db.iso(), user_id),
         )
+        # Runner yang gagal di tengah instalasi mengirim payload deps akhir
+        # lewat events; bila flush itu hilang, jangan biarkan panel terus
+        # menampilkan 'installing' — turunkan menjadi interrupted.
+        _mark_deps_interrupted(user_id, error or "Perintah bot gagal saat instalasi dependency masih berjalan.")
     return jsonify({"ok": True})
+
+
+@bp.post("/api/agent3/deps/grace")
+@limiter.limit("60 per minute")
+def agent_deps_grace():
+    """Perpanjangan terbatas masa sesi saat instalasi dependency masih berjalan.
+
+    Dipanggil setup.ps1 (memakai token sesi yang sama) tepat sebelum sesi
+    berakhir. Hanya diberikan bila panel sendiri melihat instalasi masih
+    aktif dan baru saja melapor; total grace per instalasi dibatasi keras
+    (_DEPS_GRACE_MAX_MINUTES). Ini memperpanjang expires_at sesi sehingga
+    token agent, scheduler, dan loop setup.ps1 tetap konsisten — bukan
+    memperpanjang diam-diam tanpa batas.
+    """
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    data = request.get_json(silent=True) or {}
+    try:
+        minutes = int(data.get("minutes") or 0)
+    except (TypeError, ValueError):
+        minutes = 0
+    if minutes < 1 or minutes > _DEPS_GRACE_MAX_MINUTES:
+        return jsonify({"ok": False, "error": "Menit grace tidak valid."}), 400
+    user_id = int(row["user_id"])
+    config = _ensure_bot_config(user_id)
+    if "deps_status" not in config.keys() or config["deps_status"] != "installing":
+        return jsonify({"ok": False, "error": "Tidak ada instalasi dependency yang berjalan."}), 409
+    updated = db.parse_iso(config["deps_updated_at"]) if "deps_updated_at" in config.keys() else None
+    if not updated or (db.utcnow() - updated).total_seconds() > _DEPS_STALE_SECONDS:
+        return jsonify({"ok": False, "error": "Laporan progres instalasi sudah tidak segar."}), 409
+    used = int(config["deps_grace_minutes"] or 0) if "deps_grace_minutes" in config.keys() else 0
+    if used + minutes > _DEPS_GRACE_MAX_MINUTES:
+        return jsonify({"ok": False, "error": "Batas grace instalasi sudah tercapai."}), 409
+    from datetime import timedelta
+
+    session = db.query_one("SELECT * FROM rdp_sessions WHERE id = ?", (int(row["session_id"]),))
+    if session is None:
+        return jsonify({"ok": False, "error": "Sesi tidak ditemukan."}), 404
+    expires = db.parse_iso(session["expires_at"])
+    if expires is None:
+        return jsonify({"ok": False, "error": "Sesi tidak memiliki waktu kedaluwarsa."}), 409
+    new_expires = expires + timedelta(minutes=minutes)
+    db.execute(
+        "UPDATE rdp_sessions SET expires_at = ? WHERE id = ?",
+        (db.iso(new_expires), int(row["session_id"])),
+    )
+    db.execute(
+        "UPDATE bot_configs SET deps_grace_minutes = ? WHERE user_id = ?",
+        (used + minutes, user_id),
+    )
+    db.add_activity(
+        user_id,
+        f"Masa sesi diperpanjang {minutes} menit (grace instalasi dependency; total {used + minutes}/{_DEPS_GRACE_MAX_MINUTES} menit).",
+        "info",
+        "bot",
+    )
+    return jsonify(
+        {
+            "ok": True,
+            "expires_at": db.iso(new_expires),
+            "grace_used_minutes": used + minutes,
+            "grace_max_minutes": _DEPS_GRACE_MAX_MINUTES,
+        }
+    )

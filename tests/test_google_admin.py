@@ -550,4 +550,5 @@ def test_migration_0002_upgrades_existing_database(tmp_path):
             "0008_backup_auto_restore",
             "0009_bot_manager",
             "0010_bot_agent_instance",
+            "0011_bot_dep_installs",
         ]

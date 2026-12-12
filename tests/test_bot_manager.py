@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import io
 import json
+import time
 import zipfile
 from importlib.machinery import SourceFileLoader
 from pathlib import Path
@@ -262,6 +263,124 @@ def test_agent_token_command_flow_and_status(app, client, fake_github, bot_store
     with app.app_context():
         row = db.query_one("SELECT status FROM bot_commands WHERE id = ?", (command_id,))
         assert row["status"] == "completed"
+
+
+def _deps_installing_events(client, token, done=5, total=10):
+    payload = {
+        "runtime": "node",
+        "status": "installing",
+        "done_packages": done,
+        "total_packages": total,
+        "percent": 50,
+        "current_package": "uuid",
+        "elapsed_s": 42,
+        "eta_s": 42,
+        "exit_code": None,
+        "error": None,
+    }
+    line = "[DEPS-PROGRESS] " + json.dumps(payload)
+    resp = client.post(
+        "/api/agent3/events",
+        json={"logs": [{"ts": "2026-12-11T13:00:00+00:00", "stream": "system", "line": line}], "status": {}},
+        headers={"X-Agent-Token": token},
+    )
+    assert resp.status_code == 200, resp.get_json()
+    return payload
+
+
+def test_deps_progress_persisted_in_status_payload(app, client, fake_github, bot_store):
+    """Progres instalasi harus pulih dari status persisten, bukan hanya log sesaat."""
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    assert queued.status_code == 202, queued.get_json()
+    poll = client.get("/api/agent3/poll", headers={"X-Agent-Token": token}).get_json()
+    assert poll["commands"], "command harus ter-deliver sebelum instalasi dilaporkan"
+
+    _deps_installing_events(client, token)
+    status = client.get("/api/bot/status").get_json()
+    assert status["deps"]["status"] == "installing"
+    assert status["deps"]["done_packages"] == 5 and status["deps"]["total_packages"] == 10
+    assert status["deps"]["percent"] == 50 and status["deps"]["current_package"] == "uuid"
+    assert status["deps"]["exit_code"] is None
+
+
+def test_deps_installing_without_runner_heartbeat_becomes_interrupted(app, client, fake_github, bot_store):
+    """Runner mati di tengah instalasi: panel tidak boleh 'installing' abadi."""
+    from datetime import timedelta
+
+    _configure_agent(app)
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    client.get("/api/agent3/poll", headers={"X-Agent-Token": token})
+    _deps_installing_events(client, token)
+
+    with app.app_context():
+        db.execute(
+            "UPDATE bot_agent_tokens SET last_seen_at = ? WHERE user_id = ?",
+            (db.iso(db.utcnow() - timedelta(minutes=10)), user_id),
+        )
+    status = client.get("/api/bot/status").get_json()
+    assert status["deps"]["status"] == "interrupted"
+    assert status["deps"]["error"] and "Runner" in status["deps"]["error"]
+    assert status["deps"]["percent"] == 50  # persen nyata terakhir, tidak pernah 100
+
+
+def test_agent_result_failure_marks_deps_interrupted(app, client, fake_github, bot_store):
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    queued = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    command_id = queued.get_json()["command_id"]
+    client.get("/api/agent3/poll", headers={"X-Agent-Token": token})
+    _deps_installing_events(client, token)
+    done = client.post(
+        "/api/agent3/result",
+        json={"command_id": command_id, "ok": False, "error": "RuntimeError: npm ci gagal dengan exit code 1."},
+        headers={"X-Agent-Token": token},
+    )
+    assert done.status_code == 200
+    status = client.get("/api/bot/status").get_json()
+    assert status["deps"]["status"] == "interrupted"
+    assert "npm ci gagal" in status["deps"]["error"]
+
+
+def test_deps_grace_endpoint_bounded_and_requires_active_install(app, client, fake_github, bot_store):
+    """Grace sesi hanya saat instalasi benar-benar aktif, maks 15 menit."""
+    _configure_agent(app)
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    client.get("/api/agent3/poll", headers={"X-Agent-Token": token})
+
+    # Tanpa token agent: 401 (bukan CSRF browser).
+    assert client.post("/api/agent3/deps/grace", json={"minutes": 5}).status_code == 401
+    # Belum ada instalasi aktif: ditolak.
+    assert client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token}).status_code == 409
+    # Menit liar: validasi.
+    assert client.post("/api/agent3/deps/grace", json={"minutes": 99}, headers={"X-Agent-Token": token}).status_code == 400
+
+    _deps_installing_events(client, token)
+    with app.app_context():
+        before = db.parse_iso(db.query_one("SELECT expires_at FROM rdp_sessions WHERE id = ?", (int(session["id"]),))["expires_at"])
+    granted = client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token})
+    assert granted.status_code == 200, granted.get_json()
+    assert granted.get_json()["grace_used_minutes"] == 5
+    with app.app_context():
+        after = db.parse_iso(db.query_one("SELECT expires_at FROM rdp_sessions WHERE id = ?", (int(session["id"]),))["expires_at"])
+    assert (after - before).total_seconds() == 5 * 60
+
+    for expected_used in (10, 15):
+        resp = client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token})
+        assert resp.status_code == 200 and resp.get_json()["grace_used_minutes"] == expected_used
+    capped = client.post("/api/agent3/deps/grace", json={"minutes": 5}, headers={"X-Agent-Token": token})
+    assert capped.status_code == 409  # batas keras 15 menit per instalasi
 
 
 def test_agent_state_labels_are_honest(app, client, fake_github):
@@ -532,8 +651,10 @@ def test_run_install_with_progress_success_and_failure(tmp_path):
     payloads = _drain_progress(runner)
     assert payloads, "progres harus ter-stream saat instalasi berjalan"
     assert all(not (p["percent"] == 100 and p["status"] == "installing") for p in payloads)
-    assert payloads[0]["status"] == "installing" and payloads[0]["total_packages"] == 2
-    assert payloads[0]["done_packages"] == 1 and payloads[0]["percent"] == 50
+    # Tanpa lockfile, total TIDAK diketahui (package.json hanya dependency
+    # langsung): jujur None, bukan angka palsu yang membuat done==total.
+    assert payloads[0]["status"] == "installing" and payloads[0]["total_packages"] is None
+    assert payloads[0]["done_packages"] == 1 and payloads[0]["percent"] is None
     assert payloads[-1]["status"] == "success" and payloads[-1]["percent"] == 100
     assert payloads[-1]["done_packages"] == 2
 
@@ -542,6 +663,101 @@ def test_run_install_with_progress_success_and_failure(tmp_path):
     assert code == 3
     failed = _drain_progress(runner)
     assert failed[-1]["status"] == "failed" and failed[-1]["percent"] != 100
+
+
+def test_lockfile_total_root_level_only_and_no_lockfile_none(tmp_path):
+    module = _load_runner_module()
+    proj = tmp_path / "nodeproj"
+    proj.mkdir()
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "packages": {
+                    "": {},
+                    "node_modules/a": {},
+                    "node_modules/@scope/b": {},
+                    "node_modules/a/node_modules/z": {},  # nested unik: bukan top-level
+                    "node_modules/a/node_modules/c": {},
+                }
+            }
+        ),
+        encoding="utf-8",
+    )
+    total, _kind = module._lockfile_total_packages(proj, "node")
+    assert total == 2  # hanya a dan @scope/b yang sebanding dengan isi node_modules
+
+    nolock = tmp_path / "nolock"
+    nolock.mkdir()
+    (nolock / "package.json").write_text('{"dependencies": {"a": "1", "b": "1"}}', encoding="utf-8")
+    total2, kind2 = module._lockfile_total_packages(nolock, "node")
+    assert total2 is None and kind2 is None  # persen tidak dikarang dari dependency langsung
+
+
+def test_deps_progress_payload_interrupted_exit_code():
+    module = _load_runner_module()
+    p = module.deps_progress_payload("node", 10, 10, None, 42, "interrupted", exit_code=None, error="sesi berakhir")
+    assert p["status"] == "interrupted" and p["percent"] == 99 and p["exit_code"] is None
+    assert p["error"] == "sesi berakhir" and p["eta_s"] is None
+    p = module.deps_progress_payload("node", 3, 10, "x", 30, "failed", exit_code=3, error="npm gagal")
+    assert p["exit_code"] == 3 and p["percent"] == 30
+    p = module.deps_progress_payload("node", 99, 10, "x", 30, "installing")
+    assert p["done_packages"] == 10 and p["percent"] == 99  # done tidak pernah melebihi total
+
+
+def test_run_install_interrupted_by_shutdown(tmp_path):
+    import sys
+    import threading
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "package.json").write_text('{"dependencies": {}}', encoding="utf-8")
+    script = (
+        "import pathlib, time\n"
+        "for i in range(40):\n"
+        "    pathlib.Path(f'node_modules/slow{i}').mkdir(parents=True, exist_ok=True)\n"
+        "    time.sleep(0.5)\n"
+    )
+    threading.Timer(1.5, runner._shutdown.set).start()
+    started = time.monotonic()
+    with pytest.raises(InterruptedError):
+        runner._run_install_with_progress([sys.executable, "-c", script], proj, "node", timeout=60)
+    assert time.monotonic() - started < 15  # tidak menunggu script 20 detik selesai
+    payloads = _drain_progress(runner)
+    assert payloads[-1]["status"] == "interrupted"
+    assert payloads[-1]["exit_code"] is None and payloads[-1]["error"]
+    assert payloads[-1]["percent"] != 100
+
+
+def test_run_install_timeout_reports_failed(tmp_path):
+    import sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "package.json").write_text('{"dependencies": {}}', encoding="utf-8")
+    with pytest.raises(TimeoutError):
+        runner._run_install_with_progress(
+            [sys.executable, "-c", "import time; time.sleep(30)"], proj, "node", timeout=2
+        )
+    payloads = _drain_progress(runner)
+    assert payloads[-1]["status"] == "failed" and payloads[-1]["exit_code"] is None
+    assert "timeout" in payloads[-1]["error"].lower()
+
+
+def test_ensure_deps_lock_blocks_concurrent_install(tmp_path):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    runner.project_dir.mkdir(parents=True, exist_ok=True)
+    (runner.project_dir / "package.json").write_text('{"dependencies": {"a": "1"}}', encoding="utf-8")
+    assert runner._install_lock.acquire(blocking=False)
+    try:
+        with pytest.raises(RuntimeError, match="sudah berjalan"):
+            runner.ensure_deps("node")
+    finally:
+        runner._install_lock.release()
 
 
 def test_ensure_deps_skips_when_state_matches_without_progress(tmp_path):
