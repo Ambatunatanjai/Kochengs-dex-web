@@ -1425,10 +1425,11 @@ def test_validate_python_deps_missing_degraded_vs_hard(tmp_path):
         Path(exe), ["definitely-not-installed-koch-xyz"], set()
     )
     assert error and "definitely-not-installed-koch-xyz" in error
+    # Degraded tidak mengubah package wajib menjadi opsional: tetap gagal.
     error, warnings = runner._validate_python_deps(
-        Path(exe), ["definitely-not-installed-koch-xyz"], {"definitely-not-installed-koch-xyz"}
+        Path(exe), ["definitely-not-installed-koch-xyz"], {"definitely-not-installed-koch-xyz": "build gagal"}
     )
-    assert error is None and any("definitely-not-installed-koch-xyz" in w for w in warnings)
+    assert error and "definitely-not-installed-koch-xyz" in error
 
 
 def test_python_ensure_two_phase_wheel_then_per_package(tmp_path):
@@ -1465,21 +1466,63 @@ def test_python_ensure_two_phase_wheel_then_per_package(tmp_path):
 
     def fake_validate(venv_python, dist_names, degraded):
         seen_degraded["value"] = set(degraded)
-        return None, []
+        # badpkg wajib tetapi gagal build → validasi wajib harus gagal.
+        return "Dependency Python wajib gagal divalidasi di venv: badpkg", []
 
     runner._run_stream = fake_stream
     runner._validate_python_deps = fake_validate
-    runner.ensure_deps("python")
+    with pytest.raises(RuntimeError, match="badpkg"):
+        runner.ensure_deps("python")
     joined_cmds = [" ".join(c) for c in cmds]
     assert any("--only-binary=:all:" in c for c in joined_cmds)
-    assert any("--prefer-binary" in c and "goodpkg" in c for c in joined_cmds)
     assert any("--prefer-binary" in c and "badpkg" in c for c in joined_cmds)
     assert "badpkg" in seen_degraded["value"]
     payloads = _drain_progress(runner)
     final = payloads[-1]
-    assert final["status"] == "success"
-    assert final["error"] and "badpkg" in final["error"] and "cl.exe" in final["error"]
-    assert (proj / ".venv" / ".koch-state.json").is_file()
+    assert final["status"] == "failed"
+    assert "badpkg" in (final["error"] or "") and "cl.exe" in (final["error"] or "")
+    assert not (proj / ".venv" / ".koch-state.json").exists()  # state tidak ditulis saat gagal
+
+
+def test_handle_start_rebuilds_command_after_venv_creation(tmp_path):
+    """Regresi 'No module named requests': perintah start pertama dibangun
+    sebelum .venv ada (interpreter global); setelah ensure_deps membuat
+    venv, perintah HARUS dibangun ulang agar memakai .venv python."""
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = runner.project_dir
+    proj.mkdir(parents=True, exist_ok=True)
+    (proj / "main.py").write_text("print('halo')\n", encoding="utf-8")
+    (proj / "requirements.txt").write_text("requests\n", encoding="utf-8")
+    runner.handle_deploy = lambda: (True, None)
+    captured: dict[str, list[str]] = {}
+
+    def fake_ensure(runtime, base):
+        scripts = base / ".venv" / "Scripts"
+        scripts.mkdir(parents=True, exist_ok=True)
+        (scripts / "python.exe").write_text("", encoding="utf-8")
+
+    def fake_start(cmd, runtime, label, cwd=None):
+        captured["cmd"] = [str(c) for c in cmd]
+        runner._bot_status = "running"
+
+    runner.ensure_deps = fake_ensure
+    runner.start_bot = fake_start
+    runner.bot_running = lambda: True
+    ok, error = runner.handle_start("auto", None)
+    assert ok, error
+    assert captured["cmd"][0].endswith(str(Path(".venv") / "Scripts" / "python.exe"))
+
+
+def test_pyproject_dependency_names(tmp_path):
+    module = _load_runner_module()
+    (tmp_path / "pyproject.toml").write_text(
+        '[project]\nname = "x"\ndependencies = ["Requests>=2.31", "Pillow"]\n',
+        encoding="utf-8",
+    )
+    assert module.pyproject_dependency_names(tmp_path) == ["Requests", "Pillow"]
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "x"\n', encoding="utf-8")
+    assert module.pyproject_dependency_names(tmp_path) == []
 
 
 def test_ensure_deps_two_phase_degrades_failing_script(tmp_path):
