@@ -29,7 +29,12 @@
 
   function fmtMB(bytes) {
     if (bytes == null) return "—";
-    return `${(Number(bytes) / (1024 * 1024)).toFixed(2)} MB`;
+    const n = Number(bytes);
+    if (!Number.isFinite(n) || n < 0) return "—";
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+    if (n < 1024 * 1024 * 1024) return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+    return `${(n / (1024 * 1024 * 1024)).toFixed(2)} GB`;
   }
   function fmtUptime(seconds) {
     if (seconds == null) return "Bot tidak sedang berjalan.";
@@ -450,16 +455,31 @@
         dl.setAttribute("role", "menuitem");
         menu.appendChild(dl);
         if (item.is_zip) {
-          menu.appendChild(fmButton("Extract", "fm-menu-item", () => extractZip(item.path, false)));
-          menu.appendChild(fmButton("Extract & Ganti Project", "fm-menu-item", () => extractZip(item.path, true)));
+          menu.appendChild(fmButton("Extract", "fm-menu-item", () => extractZip(item.path)));
         }
         menu.appendChild(fmButton("Rename", "fm-menu-item", () => renameItem(item)));
         menu.appendChild(fmButton("Hapus", "fm-menu-item is-danger", () => deleteItem(item)));
+        menu.addEventListener("click", () => { menu.hidden = true; });
         kebab.addEventListener("click", (event) => {
           event.stopPropagation();
           const willOpen = menu.hidden;
           closeAllFmMenus();
-          menu.hidden = !willOpen;
+          if (willOpen) {
+            // Menu diposisikan fixed terhadap viewport dari rect tombol:
+            // tidak pernah terpotong overflow container tabel/scroll.
+            menu.hidden = false;
+            const rect = kebab.getBoundingClientRect();
+            const menuW = Math.min(220, window.innerWidth - 16);
+            menu.style.width = `${menuW}px`;
+            let left = rect.right - menuW;
+            left = Math.max(8, Math.min(left, window.innerWidth - menuW - 8));
+            menu.style.left = `${left}px`;
+            menu.style.top = "0px";
+            const below = rect.bottom + 4 + menu.offsetHeight <= window.innerHeight - 8;
+            menu.style.top = `${below ? rect.bottom + 4 : Math.max(8, rect.top - menu.offsetHeight - 4)}px`;
+          } else {
+            menu.hidden = true;
+          }
         });
         const wrap = document.createElement("div");
         wrap.className = "fm-row-actions";
@@ -477,17 +497,9 @@
     }
   }
 
-  async function extractZip(path, replaceProject) {
-    if (replaceProject) {
-      const ok = await confirmAction({
-        title: "Ganti project lama?",
-        message: `Seluruh isi project saat ini akan dihapus dan diganti dengan hasil ekstraksi "${path}". Tindakan ini tidak dapat dibatalkan.`,
-        accept: "Ya, ganti project", danger: true,
-      });
-      if (!ok) return;
-    }
+  async function extractZip(path) {
     try {
-      const data = await api("/api/bot/files/extract", { method: "POST", body: { path, replace_project: Boolean(replaceProject) } });
+      const data = await api("/api/bot/files/extract", { method: "POST", body: { path, replace_project: true } });
       toast(data.message || "Ekstraksi selesai.", "success");
       loadFiles(state.path);
     } catch (e) { toast(e.message || "Ekstraksi gagal.", "error"); }
@@ -517,25 +529,15 @@
     } catch (e) { toast(e.message || "Rename gagal.", "error"); }
   }
 
-  async function uploadFiles(fileList) {
+  function uploadFiles(fileList) {
     const files = [...(fileList || [])];
     if (!files.length) return;
-    if (document.querySelector("[data-fm-replace]")?.checked) {
-      const ok = await confirmAction({
-        title: "Ganti project lama?",
-        message: "Seluruh isi project saat ini akan dihapus dan diganti dengan file yang Anda unggah. Tindakan ini tidak dapat dibatalkan.",
-        accept: "Ya, ganti project", danger: true,
-      });
-      if (!ok) return;
-    }
     const form = new FormData();
     files.forEach((f) => form.append("files", f));
     form.append("path", state.path);
-    const replaceBox = document.querySelector("[data-fm-replace]");
-    const replaceProject = Boolean(replaceBox?.checked);
-    if (replaceProject) {
-      form.append("replace_project", "1");
-    }
+    // Penggantian project selalu otomatis di backend (staging tervalidasi
+    // mengganti seluruh workspace).
+    form.append("replace_project", "1");
     show(el.progressWrap, true);
     if (el.progressBar) el.progressBar.style.width = "0%";
     setText("[data-fm-progress-label]", `Mengunggah ${files.length} file…`);

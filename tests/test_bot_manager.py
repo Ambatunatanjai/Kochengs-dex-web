@@ -143,7 +143,9 @@ def test_upload_and_extract_zip_with_traversal_guard(app, client, fake_github, b
     assert extracted.status_code == 200, extracted.get_json()
     assert extracted.get_json()["extracted"] == 2
     assert (base / "bot" / "index.js").read_bytes() == b"console.log('jalan')\n"
-    assert (base / "app.zip").is_file()  # ZIP asli tidak dihapus
+    # Ekstraksi kini selalu mengganti workspace: isi project = isi ZIP,
+    # file ZIP itu sendiri tidak ikut tertinggal di workspace baru.
+    assert not (base / "app.zip").exists()
 
     evil = io.BytesIO()
     with zipfile.ZipFile(evil, "w") as zf:
@@ -171,14 +173,17 @@ def test_file_manager_delete_all_replace_and_isolation(app, client, fake_github,
     (base / ".tersembunyi").write_text("hidden\n", encoding="utf-8")
     (base / "sub" / "dalam.txt").write_text("dalam\n", encoding="utf-8")
 
-    # Upload biasa tetap menolak konflik (perilaku lama dipertahankan).
+    # Upload selalu mengganti project (tanpa setting): nama sama dengan
+    # isi berbeda kini diterima sebagai isi project baru yang utuh.
     conflict = client.post(
         "/api/bot/files/upload",
         data={"path": "", "files": (io.BytesIO(b"berbeda\n"), "lama.txt")},
         headers={"X-CSRF-Token": csrf},
         content_type="multipart/form-data",
     )
-    assert conflict.status_code == 400
+    assert conflict.status_code == 200, conflict.get_json()
+    assert (base / "lama.txt").read_bytes() == b"berbeda\n"
+    assert not (base / "sub").exists()  # folder lama ikut terganti
 
     # Upload replace: project lama bersih, hanya file baru yang tersisa.
     replaced = client.post(
@@ -225,6 +230,30 @@ def test_file_manager_delete_all_replace_and_isolation(app, client, fake_github,
 
     listing = client.get("/api/bot/files?path=").get_json()
     assert listing["items"] == []
+
+
+def test_big_zip_size_is_exact_in_listing(app, client, fake_github, bot_store):
+    """Ukuran ZIP di listing harus sama dengan byte file tersimpan."""
+    import os as _os
+
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", compression=zipfile.ZIP_STORED) as zf:
+        zf.writestr("besar.bin", _os.urandom(2_600_000))
+    payload = buffer.getvalue()
+    uploaded = client.post(
+        "/api/bot/files/upload",
+        data={"path": "", "files": (io.BytesIO(payload), "besar.zip")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert uploaded.status_code == 200, uploaded.get_json()
+    listing = client.get("/api/bot/files?path=").get_json()
+    entry = next(i for i in listing["items"] if i["name"] == "besar.zip")
+    assert entry["size_bytes"] == len(payload)
+    on_disk = (_project_dir(bot_store, user_id) / "besar.zip").stat().st_size
+    assert on_disk == len(payload)
 
 
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):

@@ -1646,7 +1646,7 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 }
 .fm-kebab:hover { border-color: var(--accent); color: var(--accent); }
 .fm-menu {
-  position: absolute; right: 0; top: calc(100% + 4px); z-index: 40; min-width: 190px;
+  position: fixed; left: 0; top: 0; z-index: 120; min-width: 190px;
   display: flex; flex-direction: column; padding: 6px;
   background: var(--bg-soft); border: 1px solid var(--border); border-radius: var(--radius-sm);
   box-shadow: var(--shadow);

@@ -27,7 +27,7 @@ import uuid
 from datetime import datetime, timezone
 from pathlib import Path
 
-AGENT_VERSION = "1.9.1"
+AGENT_VERSION = "1.9.2"
 NODE_ENTRY_CANDIDATES = ("index.js", "server.js", "app.js", "main.js", "bot.js")
 PYTHON_ENTRY_CANDIDATES = ("main.py", "app.py", "bot.py", "run.py")
 
@@ -1181,8 +1181,10 @@ class KochRunner:
         total = int(manifest.get("total_bytes") or 0)
         if total > 1024 * 1024 * 1024:
             raise RuntimeError(f"Ukuran project ({total} byte) melebihi batas unduh agent (1 GB).")
+        version_id = str(manifest.get("version_id") or "")
         self.emit(
-            f"Manifest diterima dalam {time.monotonic() - started:.1f} detik: {len(files)} file ({total / 1048576:.2f} MB)."
+            f"Manifest diterima dalam {time.monotonic() - started:.1f} detik: {len(files)} file "
+            f"({total / 1048576:.2f} MB)" + (f", versi project {version_id[:12]}" if version_id else "") + "."
         )
         self.emit("Menyiapkan direktori project...")
         staging = self.project_dir.parent / f"{self.project_dir.name}.staging-{os.getpid()}"

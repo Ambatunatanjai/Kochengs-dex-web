@@ -25,7 +25,6 @@
     <button class="btn btn-ghost" type="button" data-fm-mkdir>Folder Baru</button>
     <button class="btn btn-ghost" type="button" data-fm-refresh>Refresh</button>
     <button class="btn btn-danger" type="button" data-fm-delete-all>Hapus Semua</button>
-    <label class="checkbox-field inline"><input type="checkbox" data-fm-replace><span>Ganti project lama saat upload/extract berikutnya</span></label>
   </div>
   <div class="upload-progress" data-fm-progress-wrap hidden>
     <div class="resource-bar" aria-hidden="true"><span data-fm-progress-bar style="width:0%"></span></div>
@@ -37,7 +36,7 @@
       <tbody data-fm-body><tr><td colspan="3">Memuat file project…</td></tr></tbody>
     </table>
   </div>
-  <p class="inline-hint">ZIP yang diunggah dapat diekstrak dari menu <span class="mono">⋮</span> pada barisnya (struktur folder dipertahankan, path traversal &amp; symlink ditolak, script tidak dijalankan saat ekstraksi). Dengan opsi <em>ganti project lama</em> aktif, upload/extract membersihkan workspace terlebih dahulu sehingga isi lama tidak bercampur. File sensitif seperti <span class="mono">.env</span> tersimpan privat di server ini dan tidak pernah dikirim ke GitHub.</p>
+  <p class="inline-hint">Upload dan ekstraksi ZIP selalu mengganti seluruh isi project dengan hasil staging yang tervalidasi — file lama tidak bercampur. ZIP dapat diekstrak dari menu <span class="mono">⋮</span> pada barisnya (path traversal &amp; symlink ditolak, script tidak dijalankan saat ekstraksi). File sensitif seperti <span class="mono">.env</span> tersimpan privat di server ini dan tidak pernah dikirim ke GitHub.</p>
 </section>
 
 <script src="{{ url_for('static', filename='js/bot.js', v=asset_version) }}" defer></script>

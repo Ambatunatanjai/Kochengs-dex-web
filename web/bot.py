@@ -243,15 +243,33 @@ def _apply_staged_replace(user_id: int, staged: list[tuple[str, bytes]]) -> list
     except Exception:
         shutil.rmtree(stage_root, ignore_errors=True)
         raise
-    _files, _dirs, errors = _clear_project_contents(user_id)
-    if errors:
-        shutil.rmtree(stage_root, ignore_errors=True)
-        raise rdp.ConfigError("Gagal membersihkan project lama: " + "; ".join(errors[:5]))
+    # Swap atomik via rename: project lama diparkir dulu, staging menjadi
+    # project root. Bila rename staging gagal, project lama dikembalikan
+    # utuh — workspace tidak pernah tertinggal setengah terhapus.
     project_root = _project_root(user_id)
+    backup_root = user_root / ".fm-old"
+    if backup_root.exists():
+        shutil.rmtree(backup_root)
+    had_old = project_root.exists()
+    if had_old:
+        project_root.rename(backup_root)
     project_root.mkdir(parents=True, exist_ok=True)
-    for child in sorted(stage_root.iterdir(), key=lambda p: p.name.lower()):
-        shutil.move(str(child), str(project_root / child.name))
+    try:
+        # stage_root dan project_root satu filesystem (sama-sama di bawah
+        # user root): pindahkan anak-anak staging ke root kosong hasil
+        # rename; root staging dipertahankan sampai semua pindah.
+        for child in sorted(stage_root.iterdir(), key=lambda p: p.name.lower()):
+            shutil.move(str(child), str(project_root / child.name))
+    except Exception:
+        # Rollback: buang isi parsial, kembalikan project lama utuh.
+        shutil.rmtree(project_root, ignore_errors=True)
+        if had_old and backup_root.exists():
+            backup_root.rename(project_root)
+        shutil.rmtree(stage_root, ignore_errors=True)
+        raise
     shutil.rmtree(stage_root, ignore_errors=True)
+    if backup_root.exists():
+        shutil.rmtree(backup_root, ignore_errors=True)
     return [logical for logical, _content in staged]
 
 
@@ -1136,7 +1154,10 @@ def api_bot_upload():
             }
         ), 413
     logical_dir = normalize_logical_path(request.form.get("path", ""))
-    replace_project = str(request.form.get("replace_project") or "").strip().lower() in {"1", "true", "on"}
+    # Perilaku default permanen: upload baru SELALU mengganti seluruh
+    # isi workspace (setelah staging tervalidasi) — tidak ada pencampuran
+    # dengan project lama dan tidak ada setting tambahan bagi pengguna.
+    replace_project = True
     files = request.files.getlist("files") or request.files.getlist("file")
     if not files:
         raise rdp.ConfigError("Tidak ada file yang diunggah.")
@@ -1233,7 +1254,9 @@ def api_bot_extract():
     user_id = int(g.user["id"])
     data = request.get_json(silent=True) or {}
     logical_zip = normalize_logical_path(data.get("path", ""))
-    replace_project = data.get("replace_project") in (True, 1, "1", "true", "on")
+    # Ekstraksi juga selalu mengganti workspace (setelah arsip tervalidasi
+    # penuh di staging) — sama seperti upload.
+    replace_project = True
     if not logical_zip.lower().endswith(".zip"):
         raise rdp.ConfigError("Hanya file .zip yang dapat diekstrak.")
     _ensure_local_project(user_id)
@@ -1612,10 +1635,17 @@ def agent_project_manifest():
     if row is None:
         return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
     files = _project_manifest(int(row["user_id"]))
+    # version_id mengidentifikasi versi project persis (path+hash+ukuran
+    # semua file): File Manager, storage persisten, dan workspace RDP
+    # dirujuk ke versi yang sama; runner mencatatnya saat sinkron.
+    version_digest = hashlib.sha256()
+    for entry in files:
+        version_digest.update(f"{entry['path']}:{entry['sha256']}:{entry['size']}\n".encode())
     return jsonify(
         {
             "ok": True,
             "files": files,
+            "version_id": version_digest.hexdigest(),
             "total_bytes": sum(f["size"] for f in files),
             "quota_bytes": _quota_bytes(),
         }
