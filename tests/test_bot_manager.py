@@ -392,6 +392,92 @@ def test_multiple_projects_coexist_with_independent_runtime_locks(app, client, f
     assert [i["name"] for i in back["items"]] == ["requirements.txt"]
 
 
+def test_project_limit_delete_and_single_active_rules(app, client, fake_github, bot_store):
+    _uid, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+
+    def create(name, runtime):
+        return client.post(
+            "/api/bot/config",
+            json={"create_project": True, "runtime": runtime, "project_name": name},
+            headers={"X-CSRF-Token": csrf},
+        )
+
+    first = create("satu", "python")
+    assert first.status_code == 200, first.get_json()
+    py_id = first.get_json()["bot"]["project_id"]
+    second = create("dua", "node")
+    assert second.status_code == 200, second.get_json()
+    node_id = second.get_json()["bot"]["project_id"]
+    third = create("tiga", "python")
+    assert third.status_code == 400  # batas 2/2 di backend
+
+    # Tandai bot berjalan: hapus project aktif dan ganti project ditolak.
+    with app.app_context():
+        db.execute("UPDATE bot_configs SET bot_status = 'running' WHERE user_id = ?", (_uid,))
+    blocked_delete = client.post(
+        "/api/bot/projects/delete", json={"project_id": node_id}, headers={"X-CSRF-Token": csrf}
+    )
+    assert blocked_delete.status_code == 400
+    blocked_switch = client.post(
+        "/api/bot/projects/switch", json={"project_id": py_id}, headers={"X-CSRF-Token": csrf}
+    )
+    assert blocked_switch.status_code == 400
+
+    with app.app_context():
+        db.execute("UPDATE bot_configs SET bot_status = 'offline' WHERE user_id = ?", (_uid,))
+    deleted = client.post(
+        "/api/bot/projects/delete", json={"project_id": node_id}, headers={"X-CSRF-Token": csrf}
+    )
+    assert deleted.status_code == 200, deleted.get_json()
+    projects = client.get("/api/bot/projects").get_json()["projects"]
+    assert [p["id"] for p in projects] == [py_id]
+    # Slot bebas lagi: project ketiga kini berhasil dibuat.
+    assert create("tiga", "node").status_code == 200
+
+
+def test_version_fields_relevant_only_and_detection_indicator(app, client, fake_github, bot_store):
+    user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    created = client.post(
+        "/api/bot/config",
+        json={"create_project": True, "runtime": "python", "project_name": "py-only"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert created.status_code == 200, created.get_json()
+    # Mengirim versi Node pada project Python tidak boleh tersimpan.
+    saved = client.post(
+        "/api/bot/config",
+        json={"runtime": "python", "node_version": 22, "python_version": "3.12"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert saved.status_code == 200, saved.get_json()
+    assert saved.get_json()["bot"]["node_version"] is None
+    assert saved.get_json()["bot"]["project_id"] == created.get_json()["bot"]["project_id"]
+    page = client.get("/bot/config")
+    assert page.status_code == 200
+    assert b"disabled" in page.data  # dropdown Node nonaktif untuk project Python
+
+    # Indikator deteksi berasal dari backend (bukan tebakan frontend).
+    client.post(
+        "/api/bot/files/upload",
+        data={"path": "", "files": (io.BytesIO(b"aiogram==2.25.1\n"), "requirements.txt")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    # Versi manual 3.12 tidak ditimpa deteksi; indikator tetap manual.
+    det = client.get("/api/bot/status").get_json()["runtime_detection"]
+    assert det["state"] == "manual"
+    # Kembali Otomatis → deteksi ulang dari requirements (aiogram 2.x → 3.11).
+    auto = client.post(
+        "/api/bot/config", json={"python_version": "auto"}, headers={"X-CSRF-Token": csrf}
+    )
+    assert auto.status_code == 200, auto.get_json()
+    assert auto.get_json()["python_version"] == "3.11"
+    det2 = client.get("/api/bot/status").get_json()["runtime_detection"]
+    assert det2["state"] == "detected" and "requirements.txt" in det2["text"] and "3.11" in det2["text"]
+
+
 def test_file_manager_isolated_per_user(app, client, fake_github, bot_store):
     _uid_a, csrf_a = login_client(app, client)
     save_config(client, csrf=csrf_a, rdp_password=PASSWORD)
@@ -881,7 +967,7 @@ def test_controls_follow_runner_and_bot_state(app, client, fake_github, bot_stor
 
     duplicate = client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
     assert duplicate.status_code == 409, duplicate.get_json()
-    assert "sudah berjalan" in duplicate.get_json()["error"].lower()
+    assert "sedang berjalan" in duplicate.get_json()["error"].lower()
 
 
 def test_agent_auth_rejects_terminal_session(app, client, fake_github, bot_store):

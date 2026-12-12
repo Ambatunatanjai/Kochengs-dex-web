@@ -107,6 +107,7 @@
       }
     }
     setText("[data-bot-node]", bot.node_version ? `v${bot.node_version}.x (pilihan)` : "otomatis dari project/runner");
+    setText("[data-version-detection]", data.runtime_detection?.text || "");
     const consoleInput = document.querySelector("[data-console-input]");
     const consoleInputBtn = document.querySelector("[data-console-input-btn]");
     const botAlive = bot.status === "running" || bot.status === "starting";
@@ -627,8 +628,8 @@
         method: "POST",
         body: {
           runtime: form.querySelector("[data-bot-runtime-input]")?.value || undefined,
-          node_version: form.querySelector("[data-bot-node-input]")?.value || "auto",
-          python_version: form.querySelector("[data-bot-python-input]")?.value || "auto",
+          node_version: form.querySelector("[data-bot-node-input]:not(:disabled)")?.value || undefined,
+          python_version: form.querySelector("[data-bot-python-input]:not(:disabled)")?.value || undefined,
           project_name: form.querySelector("[data-bot-name-input]")?.value || "",
           entry_point: form.querySelector("[data-bot-entry-input]").value,
           auto_start: Boolean(form.querySelector("[data-bot-autostart-input]")?.checked),
@@ -680,14 +681,27 @@
     try {
       const data = await api("/api/bot/projects");
       const projects = data.projects || [];
+      setText("[data-projects-count]", `${projects.length}/2 Project`);
+      const createBtn = document.querySelector("[data-bot-setup-form] button[type='submit']");
+      if (createBtn) {
+        createBtn.disabled = projects.length >= 2;
+        createBtn.textContent = projects.length >= 2
+          ? "Batas project tercapai (2/2)"
+          : "Buat Project";
+      }
       if (!projects.length) return;
       card.hidden = false;
       wrap.innerHTML = "";
       for (const project of projects) {
         const row = document.createElement("div");
         row.className = "bot-controls";
+        const versionLabel = project.runtime === "node" && project.node_version
+          ? `Node.js ${project.node_version}`
+          : project.runtime === "python" && project.python_version
+            ? `Python ${project.python_version}`
+            : project.runtime;
         const label = document.createElement("span");
-        label.textContent = `${project.name || "Project"} · ${project.runtime}${project.active ? " · aktif" : ""}`;
+        label.textContent = `${project.name || "Project"} · ${versionLabel}${project.active ? " · aktif" : ""}`;
         row.appendChild(label);
         if (!project.active) {
           const btn = document.createElement("button");
@@ -703,6 +717,24 @@
           });
           row.appendChild(btn);
         }
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger";
+        delBtn.textContent = "Hapus";
+        delBtn.addEventListener("click", async () => {
+          const ok = await confirmAction({
+            title: "Hapus project?",
+            message: `Project "${project.name || project.id}" akan dihapus permanen beserta filenya. Project yang sedang berjalan harus dihentikan terlebih dahulu.`,
+            accept: "Ya, hapus project", danger: true,
+          });
+          if (!ok) return;
+          try {
+            const result = await api("/api/bot/projects/delete", { method: "POST", body: { project_id: project.id } });
+            toast(result.message || "Project dihapus.", "success");
+            loadSetupProjects();
+          } catch (e) { toast(e.message || "Penghapusan gagal.", "error"); }
+        });
+        row.appendChild(delBtn);
         wrap.appendChild(row);
       }
     } catch { /* daftar project opsional di halaman ini */ }

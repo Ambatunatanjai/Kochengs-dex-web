@@ -41,14 +41,14 @@
       </label>
       <label class="field">
         <span class="field-label">Versi Python (project Python saja)</span>
-        <select name="python_version" data-bot-python-input>
+        <select name="python_version" data-bot-python-input {% if status.runtime == 'node' %}disabled{% endif %}>
           <option value="auto" {% if not status.python_version %}selected{% endif %}>Otomatis (bawaan runner)</option>
           <option value="3.11" {% if status.python_version == '3.11' %}selected{% endif %}>Python 3.11 — didukung hingga Okt 2027</option>
           <option value="3.12" {% if status.python_version == '3.12' %}selected{% endif %}>Python 3.12 — didukung hingga Okt 2028</option>
           <option value="3.13" {% if status.python_version == '3.13' %}selected{% endif %}>Python 3.13 — didukung hingga Okt 2029</option>
           <option value="3.14" {% if status.python_version == '3.14' %}selected{% endif %}>Python 3.14 — didukung hingga Okt 2030</option>
         </select>
-        <span class="field-help">Dipakai saat virtual environment dibuat. Versi aktif dan runtime terdeteksi dari project tampil di halaman Console.</span>
+        <span class="field-help">Dipakai saat virtual environment dibuat.</span>
       </label>
       <label class="field">
         <span class="field-label">Entry point (opsional)</span>
@@ -57,7 +57,7 @@
       </label>
       <label class="field">
         <span class="field-label">Versi Node.js (project Node saja)</span>
-        <select name="node_version" data-bot-node-input>
+        <select name="node_version" data-bot-node-input {% if status.runtime == 'python' %}disabled{% endif %}>
           <option value="auto" {% if not status.bot.node_version %}selected{% endif %}>Otomatis (sesuai kebutuhan project/runner)</option>
           <option value="20" {% if status.bot.node_version == 20 %}selected{% endif %}>Node.js 20 — EOL Apr 2026 (tidak lagi didukung keamanan)</option>
           <option value="21" {% if status.bot.node_version == 21 %}selected{% endif %}>Node.js 21 — EOL Jun 2024 (tidak lagi didukung)</option>
@@ -66,13 +66,14 @@
           <option value="24" {% if status.bot.node_version == 24 %}selected{% endif %}>Node.js 24 LTS — didukung hingga Apr 2028</option>
           <option value="25" {% if status.bot.node_version == 25 %}selected{% endif %}>Node.js 25 — EOL Jun 2026 (tidak lagi didukung)</option>
         </select>
-        <span class="field-help">Versi tersimpan per bot. Mengubahnya menghentikan bot dengan aman; dependency dipasang ulang hanya bila versi aktif berubah. Runtime yang belum ada di runner diunduh sekali lalu dipakai ulang dari cache.</span>
+        <span class="field-help">Mengubah versi menghentikan bot dengan aman.</span>
       </label>
       <label class="checkbox-field">
         <input type="checkbox" name="auto_start" value="1" data-bot-autostart-input {% if status.auto_start %}checked{% endif %}>
         <span><strong>Auto Start</strong><span>Jalankan bot otomatis setelah Kocheng Runner terhubung pada sesi RDP baru.</span></span>
       </label>
     </div>
+    <p class="inline-hint" data-version-detection aria-live="polite">{{ status.runtime_detection.text }}</p>
     <div class="form-row">
       <button class="btn btn-primary" type="submit" data-bot-config-save>Simpan konfigurasi</button>
       <span class="inline-hint" data-bot-config-status aria-live="polite"></span>

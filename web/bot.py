@@ -122,8 +122,8 @@ def _seed_default_project(user_id: int, config) -> int | None:
     try:
         now = db.iso()
         cursor = db.execute(
-            "INSERT INTO bot_projects (user_id, name, runtime, node_version, python_version, entry_point, auto_start, created_at, updated_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
+            "INSERT INTO bot_projects (user_id, name, runtime, node_version, python_version, entry_point, auto_start, version_source_node, version_source_python, created_at, updated_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
             (
                 user_id,
                 config["project_name"] if "project_name" in config.keys() else None,
@@ -132,6 +132,8 @@ def _seed_default_project(user_id: int, config) -> int | None:
                 config["python_version"] if "python_version" in config.keys() else None,
                 config["entry_point"],
                 int(config["auto_start"] or 0),
+                config["version_source_node"] if "version_source_node" in config.keys() else None,
+                config["version_source_python"] if "version_source_python" in config.keys() else None,
                 now,
                 now,
             ),
@@ -172,6 +174,35 @@ def _create_new_project(
     aktif dipindahkan ke slot permanennya bila masih di legacy path.
     """
     config = _ensure_bot_config(user_id)
+    # Project seed bawaan (runtime auto, tanpa nama) bukan project sungguhan:
+    # pembuatan pertama memakainya kembali alih-alih menghabiskan slot.
+    existing_rows = db.query_all(
+        "SELECT * FROM bot_projects WHERE user_id = ? ORDER BY id ASC", (user_id,)
+    )
+    if len(existing_rows) == 1:
+        only = existing_rows[0]
+        if only["runtime"] == "auto" and not only["name"]:
+            now_reuse = db.iso()
+            db.execute(
+                "UPDATE bot_projects SET name = ?, runtime = ?, node_version = ?, python_version = ?, "
+                "entry_point = NULL, updated_at = ? WHERE id = ? AND user_id = ?",
+                (name, runtime, node_version, python_version, now_reuse, int(only["id"]), user_id),
+            )
+            db.execute(
+                "UPDATE bot_configs SET project_id = ?, runtime = ?, project_name = ?, node_version = ?, "
+                "python_version = ?, entry_point = NULL, updated_at = ? WHERE user_id = ?",
+                (int(only["id"]), runtime, name, node_version, python_version, now_reuse, user_id),
+            )
+            _project_root(user_id).mkdir(parents=True, exist_ok=True)
+            db.add_activity(user_id, f"Project dibuat: {name or 'project'} ({runtime}).", "success", "bot")
+            return int(only["id"])
+    # Batas keras: maksimal 2 project per akun (divalidasi di sini, di
+    # dalam lock operasi per user, bukan hanya di frontend).
+    existing_count = len(existing_rows)
+    if int(existing_count or 0) >= 2:
+        raise rdp.ConfigError(
+            "Batas project tercapai (2/2). Hapus project yang tidak digunakan untuk membuat project baru."
+        )
     old_pid = _active_project_id(user_id)
     old_dir = _project_root(user_id)
     now = db.iso()
@@ -649,14 +680,14 @@ def _node_major_from_spec(spec: str) -> int | None:
     return int(match.group(1)) if match else None
 
 
-def _detect_node_version(user_id: int) -> int | None:
-    """Versi Node.js terdeteksi dari project: .nvmrc/.node-version > engines.node > default LTS 22."""
+def _detect_node_version(user_id: int) -> tuple[int | None, str]:
+    """(versi, sumber) Node.js: .nvmrc/.node-version > engines.node > default LTS 22."""
     for name in (".nvmrc", ".node-version"):
         text = _read_project_text(user_id, name, limit=1024)
         if text:
             major = _node_major_from_spec(text.strip().splitlines()[0] if text.strip() else "")
             if major in {20, 21, 22, 23, 24, 25}:
-                return major
+                return major, f"file:{name}"
     pkg_text = _read_project_text(user_id, "package.json")
     if pkg_text:
         try:
@@ -665,25 +696,25 @@ def _detect_node_version(user_id: int) -> int | None:
             engines = None
         major = _node_major_from_spec(str(engines or ""))
         if major in {20, 21, 22, 23, 24, 25}:
-            return major
+            return major, "file:engines.node di package.json"
         # engines menuntut major di luar pilihan yang tersedia: jangan
         # menebak; default LTS tetap dipakai runner (auto).
-    return 22
+    return 22, "default"
 
 
-def _detect_python_version(user_id: int) -> str | None:
-    """Versi Python terdeteksi: .python-version > Pipfile/pyproject > kompatibilitas aiogram 2.x > default 3.12."""
+def _detect_python_version(user_id: int) -> tuple[str | None, str]:
+    """(versi, sumber) Python: .python-version > Pipfile/pyproject > aiogram 2.x > default 3.12."""
     choices = ["3.11", "3.12", "3.13", "3.14"]
     version_text = _read_project_text(user_id, ".python-version", limit=1024)
     if version_text:
         match = re.match(r"\s*3\.(\d+)", version_text)
         if match and f"3.{match.group(1)}" in choices:
-            return f"3.{match.group(1)}"
+            return f"3.{match.group(1)}", "file:.python-version"
     pipfile = _read_project_text(user_id, "Pipfile")
     if pipfile:
         match = re.search(r'python_version\s*=\s*"3\.(\d+)"', pipfile)
         if match and f"3.{match.group(1)}" in choices:
-            return f"3.{match.group(1)}"
+            return f"3.{match.group(1)}", "file:Pipfile"
     pyproject_text = _read_project_text(user_id, "pyproject.toml")
     if pyproject_text:
         match = re.search(r"requires-python\s*=\s*\"[^\"]*?>=\s*3\.(\d+)", pyproject_text)
@@ -691,13 +722,13 @@ def _detect_python_version(user_id: int) -> str | None:
             minimum_minor = int(match.group(1))
             for choice in choices:
                 if int(choice.split(".")[1]) >= minimum_minor:
-                    return choice
+                    return choice, "file:requires-python di pyproject.toml"
     requirements_text = _read_project_text(user_id, "requirements.txt") or ""
     # aiogram 2.x butuh aiohttp 3.8 (wheel hanya sampai cp311): Python 3.11
     # adalah kombinasi kompatibel tanpa mengubah kode bot 2.x.
     if re.search(r"(?mi)^\s*aiogram\s*(==|~=)\s*2\.", requirements_text):
-        return "3.11"
-    return "3.12"
+        return "3.11", "file:requirements.txt (aiogram 2.x)"
+    return "3.12", "default"
 
 
 def _apply_auto_runtime_version(user_id: int) -> str | None:
@@ -712,32 +743,32 @@ def _apply_auto_runtime_version(user_id: int) -> str | None:
     applied: str | None = None
     if runtime == "node" or (runtime == "auto" and detected_type == "node"):
         if "node_version" in config.keys() and config["node_version"] is None:
-            version = _detect_node_version(user_id)
+            version, source = _detect_node_version(user_id)
             if version:
                 db.execute(
-                    "UPDATE bot_configs SET node_version = ?, updated_at = ? WHERE user_id = ?",
-                    (version, db.iso(), user_id),
+                    "UPDATE bot_configs SET node_version = ?, version_source_node = ?, updated_at = ? WHERE user_id = ?",
+                    (version, source, db.iso(), user_id),
                 )
                 active_pid = config["project_id"] if "project_id" in config.keys() else None
                 if active_pid:
                     db.execute(
-                        "UPDATE bot_projects SET node_version = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                        (version, db.iso(), active_pid, user_id),
+                        "UPDATE bot_projects SET node_version = ?, version_source_node = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                        (version, source, db.iso(), active_pid, user_id),
                     )
                 applied = f"Node.js {version}"
     if applied is None and (runtime == "python" or (runtime == "auto" and detected_type == "python")):
         if "python_version" in config.keys() and config["python_version"] is None:
-            version = _detect_python_version(user_id)
+            version, source = _detect_python_version(user_id)
             if version:
                 db.execute(
-                    "UPDATE bot_configs SET python_version = ?, updated_at = ? WHERE user_id = ?",
-                    (version, db.iso(), user_id),
+                    "UPDATE bot_configs SET python_version = ?, version_source_python = ?, updated_at = ? WHERE user_id = ?",
+                    (version, source, db.iso(), user_id),
                 )
                 active_pid = config["project_id"] if "project_id" in config.keys() else None
                 if active_pid:
                     db.execute(
-                        "UPDATE bot_projects SET python_version = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                        (version, db.iso(), active_pid, user_id),
+                        "UPDATE bot_projects SET python_version = ?, version_source_python = ?, updated_at = ? WHERE id = ? AND user_id = ?",
+                        (version, source, db.iso(), active_pid, user_id),
                     )
                 applied = f"Python {version}"
     if applied:
@@ -980,6 +1011,34 @@ def _status_payload(user) -> dict[str, Any]:
         rdp_reason=rdp_reason,
     )
     persistent = rdp.persistent_payload(user_id)
+    # Indikator deteksi versi: diturunkan dari kolom sumber versi yang
+    # benar-benar ditulis proses deteksi/manual (bukan tebakan UI).
+    _det_kind = config["runtime"] if config["runtime"] in {"node", "python"} else _detected_runtime
+    _det_version = None
+    _det_source = None
+    if _det_kind == "node":
+        _det_version = config["node_version"] if "node_version" in config.keys() else None
+        _det_source = config["version_source_node"] if "version_source_node" in config.keys() else None
+    elif _det_kind == "python":
+        _det_version = config["python_version"] if "python_version" in config.keys() else None
+        _det_source = config["version_source_python"] if "version_source_python" in config.keys() else None
+    _kind_label = "Node.js" if _det_kind == "node" else "Python" if _det_kind == "python" else None
+    if _det_kind in {"node", "python"} and _det_version and _det_source == "manual":
+        _det_text = f"Versi dipilih secara manual ({_kind_label} {_det_version})."
+        _det_state = "manual"
+    elif _det_kind in {"node", "python"} and _det_version and str(_det_source or "").startswith("file:"):
+        _det_text = f"✓ {_kind_label} {_det_version} terdeteksi dari {str(_det_source)[5:]}."
+        _det_state = "detected"
+    elif _det_kind in {"node", "python"} and _det_version:
+        _det_text = f"Versi belum terdeteksi. Sistem menggunakan versi default yang didukung ({_kind_label} {_det_version})."
+        _det_state = "default"
+    elif _det_kind in {"node", "python"}:
+        _det_text = "Menunggu file project untuk mendeteksi versi runtime."
+        _det_state = "waiting"
+    else:
+        _det_text = "Menunggu file project untuk mendeteksi versi runtime."
+        _det_state = "waiting"
+    runtime_detection = {"state": _det_state, "text": _det_text, "kind": _det_kind, "version": _det_version}
     return {
         "ok": True,
         "configured": rdp.get_config(user_id) is not None,
@@ -989,6 +1048,7 @@ def _status_payload(user) -> dict[str, Any]:
         "project_name": config["project_name"] if "project_name" in config.keys() else None,
         "python_version": config["python_version"] if "python_version" in config.keys() else None,
         "detected_runtime": _detected_runtime,
+        "runtime_detection": runtime_detection,
         "runtime_mismatch": bool(
             _detected_runtime in {"node", "python"}
             and config["runtime"] in {"node", "python"}
@@ -1202,32 +1262,49 @@ def api_bot_config():
     # Memilih "Otomatis" menjalankan deteksi ulang dari project terbaru
     # saat ini juga (bukan dibiarkan kosong tanpa hasil).
     redetected_notes: list[str] = []
+    version_source_node = "manual" if node_version is not None else None
+    version_source_python = "manual" if python_version is not None else None
     if "node_version" in data and node_version is None:
-        detected_node = _detect_node_version(user_id)
+        detected_node, source_node = _detect_node_version(user_id)
         if detected_node:
             node_version = detected_node
+            version_source_node = source_node
             redetected_notes.append(f"Node.js {detected_node}")
     if "python_version" in data and python_version is None:
-        detected_py = _detect_python_version(user_id)
+        detected_py, source_py = _detect_python_version(user_id)
         if detected_py:
             python_version = detected_py
+            version_source_python = source_py
             redetected_notes.append(f"Python {detected_py}")
+    # Versi runtime yang tidak relevan dengan jenis runtime project tidak
+    # pernah disimpan (project Python tidak membawa versi Node, dst).
+    if runtime == "python":
+        node_version = None
+        version_source_node = None
+    elif runtime == "node":
+        python_version = None
+        version_source_python = None
     python_version_changed = "python_version" in data and python_version != (
         current["python_version"] if "python_version" in current.keys() else None
     )
     db.execute(
         "UPDATE bot_configs SET runtime = ?, entry_point = ?, auto_start = ?, node_version = ?, "
-        "project_name = ?, python_version = ?, updated_at = ? WHERE user_id = ?",
-        (runtime, entry, 1 if auto_start else 0, node_version, project_name, python_version, db.iso(), user_id),
+        "project_name = ?, python_version = ?, version_source_node = ?, version_source_python = ?, "
+        "updated_at = ? WHERE user_id = ?",
+        (
+            runtime, entry, 1 if auto_start else 0, node_version, project_name, python_version,
+            version_source_node, version_source_python, db.iso(), user_id,
+        ),
     )
     if create_project:
-        _create_new_project(
-            user_id,
-            name=project_name,
-            runtime=runtime,
-            node_version=node_version,
-            python_version=python_version,
-        )
+        with _file_op_lock(user_id):
+            _create_new_project(
+                user_id,
+                name=project_name,
+                runtime=runtime,
+                node_version=node_version,
+                python_version=python_version,
+            )
         security.audit("bot_project_created", f"runtime={runtime} name={project_name or '-'}")
         return jsonify(
             {
@@ -1242,8 +1319,13 @@ def api_bot_config():
         try:
             db.execute(
                 "UPDATE bot_projects SET runtime = ?, node_version = ?, python_version = ?, name = ?, "
+                "version_source_node = ?, version_source_python = ?, "
                 "entry_point = ?, auto_start = ?, updated_at = ? WHERE id = ? AND user_id = ?",
-                (runtime, node_version, python_version, project_name, entry, 1 if auto_start else 0, db.iso(), active_pid, user_id),
+                (
+                    runtime, node_version, python_version, project_name,
+                    version_source_node, version_source_python,
+                    entry, 1 if auto_start else 0, db.iso(), active_pid, user_id,
+                ),
             )
         except Exception:
             pass
@@ -1300,7 +1382,8 @@ def api_bot_projects_list():
     active_id = config["project_id"] if "project_id" in config.keys() else None
     try:
         rows = db.query_all(
-            "SELECT id, name, runtime, node_version, python_version, entry_point, auto_start, created_at "
+            "SELECT id, name, runtime, node_version, python_version, entry_point, auto_start, created_at, "
+            "version_source_node, version_source_python "
             "FROM bot_projects WHERE user_id = ? ORDER BY id ASC",
             (user_id,),
         )
@@ -1332,30 +1415,26 @@ def api_bot_project_switch():
     config = _ensure_bot_config(user_id)
     if int(config["project_id"] or 0) == target_id if "project_id" in config.keys() else False:
         return jsonify({"ok": True, "message": "Project sudah aktif.", **_status_payload(g.user)})
-    # Hentikan bot yang sedang berjalan dengan aman sebelum berganti
-    # project: file yang sedang dijalankan runner adalah milik project lama.
-    session = _active_session(user_id)
-    if session is not None and config["bot_status"] in {"running", "starting"}:
-        agent = agent_tokens.token_for_session(int(session["id"]))
-        if agent is not None and agent["status"] == "active" and _agent_online(agent, within_seconds=90):
-            db.execute(
-                "INSERT INTO bot_commands (user_id, session_id, type, status, created_at) "
-                "VALUES (?, ?, 'stop', 'pending', ?)",
-                (user_id, int(session["id"]), db.iso()),
-            )
-            db.execute(
-                "UPDATE bot_configs SET bot_status = 'stopping', updated_at = ? WHERE user_id = ?",
-                (db.iso(), user_id),
-            )
+    # Satu bot aktif per akun: ganti project hanya boleh setelah bot
+    # benar-benar berhenti (bukan sekadar antrian stop).
+    if config["bot_status"] in {"starting", "running", "stopping", "restarting"}:
+        active_name = config["project_name"] if "project_name" in config.keys() else None
+        raise rdp.ConfigError(
+            f"Project {active_name or 'aktif'} sedang berjalan. "
+            "Hentikan project tersebut sebelum menjalankan project lain."
+        )
     db.execute(
         "UPDATE bot_configs SET project_id = ?, runtime = ?, project_name = ?, node_version = ?, "
-        "python_version = ?, entry_point = ?, auto_start = ?, updated_at = ? WHERE user_id = ?",
+        "python_version = ?, version_source_node = ?, version_source_python = ?, "
+        "entry_point = ?, auto_start = ?, updated_at = ? WHERE user_id = ?",
         (
             target_id,
             row["runtime"],
             row["name"],
             row["node_version"],
             row["python_version"],
+            row["version_source_node"] if "version_source_node" in row.keys() else None,
+            row["version_source_python"] if "version_source_python" in row.keys() else None,
             row["entry_point"],
             int(row["auto_start"] or 0),
             db.iso(),
@@ -1366,6 +1445,79 @@ def api_bot_project_switch():
     db.add_activity(user_id, f"Project aktif diganti ke '{row['name'] or target_id}' ({row['runtime']}).", "info", "bot")
     security.audit("bot_project_switched", f"project={target_id}")
     return jsonify({"ok": True, "message": "Project aktif diganti.", **_status_payload(g.user)})
+
+
+@bp.post("/api/bot/projects/delete")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def api_bot_project_delete():
+    user_id = int(g.user["id"])
+    data = request.get_json(silent=True) or {}
+    try:
+        target_id = int(data.get("project_id") or 0)
+    except (TypeError, ValueError):
+        raise rdp.ConfigError("Project tidak valid.")
+    with _file_op_lock(user_id):
+        row = db.query_one(
+            "SELECT * FROM bot_projects WHERE id = ? AND user_id = ?",
+            (target_id, user_id),
+        )
+        if row is None:
+            raise rdp.ConfigError("Project tidak ditemukan untuk akun ini.")
+        config = _ensure_bot_config(user_id)
+        is_active = "project_id" in config.keys() and int(config["project_id"] or 0) == target_id
+        if is_active and config["bot_status"] in {"starting", "running", "stopping", "restarting"}:
+            raise rdp.ConfigError(
+                "Project yang sedang berjalan tidak dapat dihapus. Hentikan bot terlebih dahulu."
+            )
+        target_dir = _project_storage_dir(user_id, target_id)
+        legacy_dir = _user_root(user_id) / "project"
+        delete_dir = target_dir if target_dir.is_dir() else (legacy_dir if is_active else target_dir)
+        errors: list[str] = []
+        if delete_dir.is_dir():
+            try:
+                shutil.rmtree(delete_dir)
+            except OSError as exc:
+                errors.append(str(exc))
+        if errors:
+            # Jangan klaim terhapus bila direktori masih ada.
+            raise rdp.ConfigError(
+                "Sebagian file project gagal dihapus: " + "; ".join(errors[:3])
+                + ". Project tidak dihapus; periksa kembali lalu coba lagi."
+            )
+        db.execute("DELETE FROM bot_projects WHERE id = ? AND user_id = ?", (target_id, user_id))
+        if is_active:
+            remaining = db.query_one(
+                "SELECT * FROM bot_projects WHERE user_id = ? ORDER BY id ASC LIMIT 1",
+                (user_id,),
+            )
+            if remaining is not None:
+                db.execute(
+                    "UPDATE bot_configs SET project_id = ?, runtime = ?, project_name = ?, node_version = ?, "
+                    "python_version = ?, version_source_node = ?, version_source_python = ?, entry_point = ?, "
+                    "auto_start = ?, bot_status = 'offline', bot_pid = NULL, updated_at = ? WHERE user_id = ?",
+                    (
+                        int(remaining["id"]), remaining["runtime"], remaining["name"],
+                        remaining["node_version"], remaining["python_version"],
+                        remaining["version_source_node"] if "version_source_node" in remaining.keys() else None,
+                        remaining["version_source_python"] if "version_source_python" in remaining.keys() else None,
+                        remaining["entry_point"], int(remaining["auto_start"] or 0),
+                        db.iso(), user_id,
+                    ),
+                )
+                _project_root(user_id).mkdir(parents=True, exist_ok=True)
+            else:
+                db.execute(
+                    "UPDATE bot_configs SET project_id = NULL, runtime = 'auto', project_name = NULL, "
+                    "node_version = NULL, python_version = NULL, version_source_node = NULL, "
+                    "version_source_python = NULL, entry_point = NULL, auto_start = 0, "
+                    "bot_status = 'offline', bot_pid = NULL, updated_at = ? WHERE user_id = ?",
+                    (db.iso(), user_id),
+                )
+        db.add_activity(user_id, f"Project '{row['name'] or target_id}' dihapus.", "warning", "bot")
+        security.audit("bot_project_deleted", f"project={target_id}")
+    return jsonify({"ok": True, "message": "Project dihapus.", **_status_payload(g.user)})
 
 
 @bp.post("/api/bot/detect-runtime")
@@ -1466,10 +1618,18 @@ def api_bot_command():
     _config_now = _ensure_bot_config(user_id)
     _bot_now = _config_now["bot_status"]
     if ctype == "start" and _bot_now in {"running", "starting", "restarting", "stopping"}:
+        _running_name = (
+            _config_now["project_name"]
+            if "project_name" in _config_now.keys() and _config_now["project_name"]
+            else "aktif"
+        )
         return jsonify(
             {
                 "ok": False,
-                "error": f"Bot sudah berjalan atau sedang dipersiapkan (status: {_bot_now}); Start ganda dicegah.",
+                "error": (
+                    f"Project {_running_name} sedang berjalan. "
+                    "Hentikan project tersebut sebelum menjalankan project lain."
+                ),
             }
         ), 409
     if ctype == "restart" and _bot_now not in {"running", "crashed", "error"}:
