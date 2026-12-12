@@ -652,9 +652,15 @@
     if (nodeField) nodeField.hidden = chosen !== "node";
     if (pythonField) pythonField.hidden = chosen !== "python";
   }
-  setupForm?.querySelectorAll("input[name='setup_runtime']").forEach((radio) => radio.addEventListener("change", syncSetupVersionFields));
-  document.querySelector("[data-setup-detect-files]")?.addEventListener("change", async (event) => {
+  let manualRuntimeChoice = false;
+  let setupProjectFiles = [];
+  setupForm?.querySelectorAll("input[name='setup_runtime']").forEach((radio) => radio.addEventListener("change", () => {
+    manualRuntimeChoice = true;
+    syncSetupVersionFields();
+  }));
+  document.querySelector("[data-setup-project-files]")?.addEventListener("change", async (event) => {
     const picked = [...(event.target.files || [])];
+    setupProjectFiles = picked;
     const hint = document.querySelector("[data-setup-detect-hint]");
     if (!picked.length) return;
     try {
@@ -687,12 +693,19 @@
     }
   });
   function applyDetectedRuntime(data, hint) {
+    const label = data.detected === "node" ? "Node.js" : "Python";
+    if (manualRuntimeChoice) {
+      if (hint) hint.textContent = data.detected
+        ? `Terdeteksi: ${label}. Pilihan manual Anda tetap dipakai.`
+        : "Hasil deteksi ambigu — pilihan manual Anda tetap dipakai.";
+      return;
+    }
     if (data.detected) {
       const radio = document.querySelector(`input[name='setup_runtime'][value='${data.detected}']`);
       if (radio) { radio.checked = true; syncSetupVersionFields(); }
-      if (hint) hint.textContent = `Terdeteksi otomatis: ${data.detected === "node" ? "Node.js" : "Python"} (dari ${data.reasons.join(", ") || "struktur file"}). Pilihan ini masih dapat Anda ubah sebelum project dibuat.`;
+      if (hint) hint.textContent = `Terdeteksi otomatis: ${label} (dari ${data.reasons.join(", ") || "struktur file"}).`;
     } else if (hint) {
-      hint.textContent = "Hasil deteksi ambigu/tidak ada manifest yang jelas — pilih runtime secara manual di atas.";
+      hint.textContent = "Hasil deteksi ambigu — pilih runtime secara manual di atas.";
     }
   }
   syncSetupVersionFields();
@@ -711,6 +724,26 @@
     if (statusEl) statusEl.textContent = "Menyimpan konfigurasi project…";
     try {
       const data = await api("/api/bot/config", { method: "POST", body });
+      if (setupProjectFiles.length) {
+        if (statusEl) statusEl.textContent = "Mengunggah file project…";
+        const uploadForm = new FormData();
+        setupProjectFiles.forEach((f) => uploadForm.append("files", f));
+        uploadForm.append("path", "");
+        uploadForm.append("replace_project", "1");
+        await new Promise((resolve, reject) => {
+          const xhr = new XMLHttpRequest();
+          xhr.open("POST", "/api/bot/files/upload");
+          window.KDS.csrfHeader?.(xhr);
+          xhr.onload = () => {
+            let parsed = {};
+            try { parsed = JSON.parse(xhr.responseText || "{}"); } catch { /* abaikan */ }
+            if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+            else reject(new Error(parsed.error || `Upload gagal (HTTP ${xhr.status}).`));
+          };
+          xhr.onerror = () => reject(new Error("Upload gagal: jaringan bermasalah."));
+          xhr.send(uploadForm);
+        });
+      }
       toast(data.message || "Project dibuat.", "success");
       window.location.href = "/bot/files";
     } catch (e) {
