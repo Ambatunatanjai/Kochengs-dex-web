@@ -1456,7 +1456,8 @@ def test_python_ensure_two_phase_wheel_then_per_package(tmp_path):
             return 1
         if "badpkg" in joined:
             runner._output_tail = [
-                "ERROR: Failed building wheel for badpkg",
+                "Building wheel for badnative (setup.py): started",
+                "ERROR: Failed building wheel for badnative",
                 "error: command 'C:\\BuildTools\\VC\\Tools\\MSVC\\cl.exe' failed with exit code 1",
             ]
             return 1
@@ -1481,6 +1482,9 @@ def test_python_ensure_two_phase_wheel_then_per_package(tmp_path):
     final = payloads[-1]
     assert final["status"] == "failed"
     assert "badpkg" in (final["error"] or "") and "cl.exe" in (final["error"] or "")
+    # Atribusi yang benar: yang dikompilasi adalah badnative (turunan),
+    # bukan badpkg (package langsung).
+    assert "badnative" in (final["error"] or "")
     assert not (proj / ".venv" / ".koch-state.json").exists()  # state tidak ditulis saat gagal
 
 
