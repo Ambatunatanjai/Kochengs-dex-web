@@ -1638,6 +1638,26 @@ main.page > .dashboard-grid { margin-bottom: 20px; }
 .fm-crumb { padding: 4px 8px; }
 .fm-crumb-sep { color: var(--muted-2); }
 .fm-dir-link { font-weight: 600; }
+.runtime-choice {
+  border: 1px solid var(--border); border-radius: var(--radius-sm); padding: 16px;
+  cursor: pointer; background: var(--bg-soft); transition: border-color 0.15s ease, background 0.15s ease;
+}
+.runtime-choice:hover { border-color: var(--accent); }
+.runtime-choice:has(input:checked) {
+  border-color: var(--accent);
+  background: linear-gradient(135deg, rgba(129, 140, 248, 0.16), rgba(56, 189, 248, 0.08));
+}
+.runtime-choice:has(input:focus-visible) { outline: 2px solid var(--accent); outline-offset: 2px; }
+.runtime-choice input[type="radio"] {
+  appearance: none; -webkit-appearance: none; width: 18px; height: 18px; margin: 0 8px 0 0;
+  border: 1.5px solid var(--muted); border-radius: 50%; background: transparent;
+  vertical-align: -3px; cursor: pointer; flex: 0 0 auto;
+}
+.runtime-choice input[type="radio"]:checked {
+  border-color: var(--accent); background: var(--accent);
+  box-shadow: inset 0 0 0 3.5px var(--bg-soft);
+}
+.runtime-choice input[type="radio"]:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 .fm-actions-cell { position: relative; width: 52px; }
 .fm-row-actions { display: flex; justify-content: flex-end; position: relative; }
 .fm-kebab {

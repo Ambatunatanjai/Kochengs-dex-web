@@ -178,6 +178,12 @@
     // masih ada di jendela polling.
     if (data.deps) {
       renderDepsProgress(data.deps);
+    } else {
+      // Backend tidak melaporkan instalasi aktif (selesai/tidak ada):
+      // kartu indikator proses aktif disembunyikan, bukan ditampilkan
+      // dari sisa state halaman sebelumnya.
+      const depsCard = document.querySelector("[data-deps-progress-card]");
+      if (depsCard) depsCard.hidden = true;
     }
   }
 
@@ -270,11 +276,11 @@
     if (retryWrap) retryWrap.hidden = !(status === "failed" || status === "interrupted");
     if (state.depsHideTimer) { clearTimeout(state.depsHideTimer); state.depsHideTimer = null; }
     if (status === "success") {
-      // Selesai selalu disembunyikan (dengan atau tanpa degradasi);
-      // degradasi tetap terlihat sebagai daftar perhatian sesaat lalu
-      // kartu hilang — status backend sudah terminal, tidak muncul lagi
-      // sebagai proses aktif setelah refresh.
-      state.depsHideTimer = window.setTimeout(() => { card.hidden = true; }, 4000);
+      // Selesai = indikator langsung hilang sekarang juga. Backend tidak
+      // lagi mengembalikan payload success pada status berikutnya, jadi
+      // kartu tidak pernah muncul kembali setelah refresh.
+      card.hidden = true;
+      return;
     }
   }
 
@@ -620,7 +626,7 @@
       const data = await api("/api/bot/config", {
         method: "POST",
         body: {
-          runtime: form.querySelector("[data-bot-runtime-input]").value,
+          runtime: form.querySelector("[data-bot-runtime-input]")?.value || undefined,
           node_version: form.querySelector("[data-bot-node-input]")?.value || "auto",
           python_version: form.querySelector("[data-bot-python-input]")?.value || "auto",
           project_name: form.querySelector("[data-bot-name-input]")?.value || "",
@@ -647,6 +653,48 @@
     if (pythonField) pythonField.hidden = chosen !== "python";
   }
   setupForm?.querySelectorAll("input[name='setup_runtime']").forEach((radio) => radio.addEventListener("change", syncSetupVersionFields));
+  document.querySelector("[data-setup-detect-files]")?.addEventListener("change", async (event) => {
+    const picked = [...(event.target.files || [])];
+    const hint = document.querySelector("[data-setup-detect-hint]");
+    if (!picked.length) return;
+    try {
+      const form = new FormData();
+      const loosePaths = [];
+      for (const file of picked) {
+        if (file.name.toLowerCase().endsWith(".zip")) {
+          form.append("files", file);
+        } else {
+          loosePaths.push(file.webkitRelativePath || file.name);
+        }
+      }
+      if (loosePaths.length) form.append("paths", JSON.stringify(loosePaths));
+      const data = await new Promise((resolve, reject) => {
+        const xhr = new XMLHttpRequest();
+        xhr.open("POST", "/api/bot/detect-runtime");
+        window.KDS.csrfHeader?.(xhr);
+        xhr.onload = () => {
+          let parsed = {};
+          try { parsed = JSON.parse(xhr.responseText || "{}"); } catch { /* abaikan */ }
+          if (xhr.status >= 200 && xhr.status < 300) resolve(parsed);
+          else reject(new Error(parsed.error || `Deteksi gagal (HTTP ${xhr.status}).`));
+        };
+        xhr.onerror = () => reject(new Error("Deteksi gagal: jaringan bermasalah."));
+        xhr.send(form);
+      });
+      applyDetectedRuntime(data, hint);
+    } catch (e) {
+      if (hint) hint.textContent = e.message || "Deteksi otomatis gagal; pilih runtime secara manual.";
+    }
+  });
+  function applyDetectedRuntime(data, hint) {
+    if (data.detected) {
+      const radio = document.querySelector(`input[name='setup_runtime'][value='${data.detected}']`);
+      if (radio) { radio.checked = true; syncSetupVersionFields(); }
+      if (hint) hint.textContent = `Terdeteksi otomatis: ${data.detected === "node" ? "Node.js" : "Python"} (dari ${data.reasons.join(", ") || "struktur file"}). Pilihan ini masih dapat Anda ubah sebelum project dibuat.`;
+    } else if (hint) {
+      hint.textContent = "Hasil deteksi ambigu/tidak ada manifest yang jelas — pilih runtime secara manual di atas.";
+    }
+  }
   syncSetupVersionFields();
   setupForm?.addEventListener("submit", async (event) => {
     event.preventDefault();

@@ -506,6 +506,70 @@ def test_deps_progress_persisted_in_status_payload(app, client, fake_github, bot
     assert status["deps"]["exit_code"] is None
 
 
+def test_deps_completed_not_returned_as_active_indicator(app, client, fake_github, bot_store):
+    """Setelah instalasi selesai, payload status tidak lagi membawa
+    indikator aktif — refresh tidak akan memunculkannya kembali."""
+    _configure_agent(app)
+    _user_id, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    _session, token = _start_session_and_agent(app, client, fake_github, csrf)
+    client.post("/api/bot/command", json={"type": "start"}, headers={"X-CSRF-Token": csrf})
+    client.get("/api/agent3/poll", headers={"X-Agent-Token": token})
+    _deps_installing_events(client, token)
+    assert client.get("/api/bot/status").get_json()["deps"]["status"] == "installing"
+    _deps_installing_events(client, token, done=10, total=10, status="success")
+    status = client.get("/api/bot/status").get_json()
+    assert status["deps"] is None
+
+
+def test_runtime_locked_after_first_choice(app, client, fake_github, bot_store):
+    _uid, csrf = login_client(app, client)
+    save_config(client, csrf=csrf, rdp_password=PASSWORD)
+    first = client.post("/api/bot/config", json={"runtime": "python"}, headers={"X-CSRF-Token": csrf})
+    assert first.status_code == 200, first.get_json()
+    locked = client.post("/api/bot/config", json={"runtime": "node"}, headers={"X-CSRF-Token": csrf})
+    assert locked.status_code == 400
+    locked_auto = client.post("/api/bot/config", json={"runtime": "auto"}, headers={"X-CSRF-Token": csrf})
+    assert locked_auto.status_code == 400
+    still = client.post(
+        "/api/bot/config",
+        json={"runtime": "python", "python_version": "3.12"},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert still.status_code == 200, still.get_json()
+
+
+def test_detect_runtime_endpoint_from_zip_and_paths(app, client, fake_github, bot_store):
+    _uid, csrf = login_client(app, client)
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w") as zf:
+        zf.writestr("mybot/requirements.txt", "requests==2.31.0\n")
+        zf.writestr("mybot/app.py", "print('x')\n")
+        zf.writestr("mybot/node_modules/dep/index.js", "module.exports={}\n")
+    resp = client.post(
+        "/api/bot/detect-runtime",
+        data={"files": (io.BytesIO(buffer.getvalue()), "proj.zip")},
+        headers={"X-CSRF-Token": csrf},
+        content_type="multipart/form-data",
+    )
+    assert resp.status_code == 200, resp.get_json()
+    assert resp.get_json()["detected"] == "python"
+
+    node_resp = client.post(
+        "/api/bot/detect-runtime",
+        json={"paths": ["app/index.js", "app/package.json", "app/package-lock.json"]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert node_resp.get_json()["detected"] == "node"
+
+    ambiguous = client.post(
+        "/api/bot/detect-runtime",
+        json={"paths": ["package.json", "requirements.txt"]},
+        headers={"X-CSRF-Token": csrf},
+    )
+    assert ambiguous.get_json()["detected"] is None
+
+
 def test_deps_installing_without_runner_heartbeat_becomes_interrupted(app, client, fake_github, bot_store):
     """Runner mati di tengah instalasi: panel tidak boleh 'installing' abadi."""
     from datetime import timedelta

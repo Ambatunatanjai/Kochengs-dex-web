@@ -487,6 +487,49 @@ def _detect_project_runtime(user_id: int) -> str | None:
     return None
 
 
+def _detect_runtime_from_paths(paths: list[str]) -> dict[str, Any]:
+    """Skor runtime dari daftar path (isi ZIP / file terpilih wizard).
+
+    Manifest dependency berbobot paling besar; file kode hanya penanda
+    lemah yang dibatasi, sehingga satu file .js tambahan pada project
+    Python (atau sebaliknya) tidak membalikkan pilihan. Seri/kosong →
+    detected None (ambigu, user memilih manual).
+    """
+    skip_dirs = {"node_modules", ".venv", ".git", "__pycache__"}
+    scores = {"node": 0, "python": 0}
+    reasons: list[str] = []
+    code_counts = {"node": 0, "python": 0}
+    for raw in paths:
+        parts = [seg for seg in str(raw or "").replace("\\", "/").split("/") if seg and seg != "."]
+        if not parts or any(seg.lower() in skip_dirs for seg in parts):
+            continue
+        name = parts[-1].lower()
+        if name == "package.json":
+            scores["node"] += 3
+            reasons.append("package.json")
+        elif name in {"package-lock.json", "npm-shrinkwrap.json", "pnpm-lock.yaml", "yarn.lock"}:
+            scores["node"] += 2
+            reasons.append(name)
+        elif name in {"requirements.txt", "pyproject.toml", "setup.py", "setup.cfg", "pipfile"}:
+            scores["python"] += 3
+            reasons.append(name)
+        elif name.endswith(".py"):
+            code_counts["python"] += 1
+        elif name.endswith((".js", ".mjs", ".cjs")):
+            code_counts["node"] += 1
+    # Kontribusi file kode dibatasi agar tidak mengalahkan manifest.
+    scores["node"] += min(code_counts["node"], 2)
+    scores["python"] += min(code_counts["python"], 2)
+    if code_counts["node"] and "file .js" not in reasons:
+        reasons.append("file .js/.mjs/.cjs")
+    if code_counts["python"] and "file .py" not in reasons:
+        reasons.append("file .py")
+    detected = None
+    if scores["node"] != scores["python"]:
+        detected = "node" if scores["node"] > scores["python"] else "python"
+    return {"detected": detected, "scores": scores, "reasons": reasons[:6]}
+
+
 def _ensure_bot_config(user_id: int):
     row = db.query_one("SELECT * FROM bot_configs WHERE user_id = ?", (user_id,))
     if row is None:
@@ -868,6 +911,14 @@ def api_bot_config():
     runtime = str(data.get("runtime") or current["runtime"]).strip().lower()
     if runtime not in {"auto", "node", "python"}:
         raise rdp.ConfigError("Runtime tidak valid. Pilihan: auto, node, atau python.")
+    # Runtime TERKUNCI setelah project dibuat: begitu runtime eksplisit
+    # (node/python) tersimpan, tidak ada jalur API yang dapat menggantinya.
+    # Project lama dengan runtime 'auto' masih boleh memilih pertama kali.
+    if current["runtime"] in {"node", "python"} and runtime != current["runtime"]:
+        raise rdp.ConfigError(
+            f"Runtime project sudah terkunci sebagai {current['runtime']} sejak project dibuat. "
+            "Buat project baru untuk menggunakan runtime yang berbeda."
+        )
     entry = current["entry_point"]
     if "entry_point" in data:
         raw_entry = str(data.get("entry_point") or "").strip().replace("\\", "/")
@@ -965,6 +1016,47 @@ def api_bot_config():
         else:
             message = f"{change_note} Berlaku pada Start berikutnya."
     return jsonify({"ok": True, "message": message, **_status_payload(g.user)})
+
+
+@bp.post("/api/bot/detect-runtime")
+@security.login_required
+@limiter.limit("20 per minute")
+@api_errors
+def api_bot_detect_runtime():
+    """Deteksi runtime dari file/ZIP yang dipilih pada wizard project baru.
+
+    ZIP hanya dibaca daftar isinya di memori (tidak diekstrak/ditulis);
+    pemilihan manual pengguna sesudah ini tetap keputusan akhir.
+    """
+    paths: list[str] = []
+    data = request.get_json(silent=True) or {}
+    for raw in data.get("paths") or []:
+        if isinstance(raw, str) and raw.strip():
+            paths.append(raw.strip()[:500])
+    form_paths = request.form.get("paths") or ""
+    if form_paths:
+        try:
+            parsed_paths = json.loads(form_paths)
+            if isinstance(parsed_paths, list):
+                paths += [str(p)[:500] for p in parsed_paths if isinstance(p, str) and p.strip()]
+        except (ValueError, TypeError):
+            pass
+    for storage in request.files.getlist("files") or request.files.getlist("file"):
+        filename = (storage.filename or "").strip()
+        if not filename:
+            continue
+        if filename.lower().endswith(".zip"):
+            try:
+                with zipfile.ZipFile(io.BytesIO(storage.read())) as archive:
+                    paths += [info.filename for info in archive.infolist()[:2000] if not info.is_dir()]
+            except (zipfile.BadZipFile, OSError):
+                raise rdp.ConfigError(f"Arsip {filename} bukan ZIP yang valid.")
+        else:
+            paths.append(filename)
+    if len(paths) > 5000:
+        paths = paths[:5000]
+    result = _detect_runtime_from_paths(paths)
+    return jsonify({"ok": True, **result})
 
 
 @bp.post("/api/bot/command")
@@ -1917,6 +2009,13 @@ def _deps_payload(user_id: int, config, *, session, agent, active_command) -> di
             _mark_deps_interrupted(user_id, reason)
             status = "interrupted"
             error = reason
+    if status == "success":
+        # Instalasi SELESAI bukan indikator aktif: tidak dikembalikan ke
+        # UI sama sekali (riwayat sukses tetap di log/Activity). Dengan
+        # ini refresh setelah selesai tidak pernah memunculkan kembali
+        # kartu instalasi, dan status "running" hanya milik job yang
+        # benar-benar aktif.
+        return None
     percent = _deps_int(config["deps_percent"]) if "deps_percent" in config.keys() else None
     done = _deps_int(config["deps_done_packages"]) if "deps_done_packages" in config.keys() else None
     total = _deps_int(config["deps_total_packages"]) if "deps_total_packages" in config.keys() else None

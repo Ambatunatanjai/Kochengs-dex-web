@@ -17,15 +17,20 @@
   <form method="post" action="/bot/setup" data-bot-setup-form>
     <div class="card-head"><div><span class="card-kicker">Langkah 1 — Pilih Runtime</span><h2>Runtime project</h2></div></div>
     <div class="form-grid" style="grid-template-columns:repeat(auto-fit,minmax(220px,1fr))">
-      <label class="field" style="border:1px solid var(--border);border-radius:var(--radius-sm);padding:16px">
+      <label class="field runtime-choice">
         <span class="field-label"><input type="radio" name="setup_runtime" value="node" checked> Node.js</span>
         <span class="field-help">package.json, lockfile npm/pnpm/yarn, bot WhatsApp dan aplikasi server JavaScript/TypeScript.</span>
       </label>
-      <label class="field" style="border:1px solid var(--border);border-radius:var(--radius-sm);padding:16px">
+      <label class="field runtime-choice">
         <span class="field-label"><input type="radio" name="setup_runtime" value="python"> Python</span>
         <span class="field-help">requirements.txt / pyproject.toml, otomasi dan skrip Python dengan virtual environment sendiri.</span>
       </label>
     </div>
+    <label class="field" style="margin-top:14px">
+      <span class="field-label">Deteksi otomatis dari file (opsional)</span>
+      <input type="file" data-setup-detect-files multiple>
+      <span class="field-help" data-setup-detect-hint>Pilih ZIP atau file project — runtime akan dipilihkan otomatis dari isinya (manifest&shy;dependency diprioritaskan). Pilihan manual kapan pun menggantikan hasil deteksi sebelum project dibuat.</span>
+    </label>
 
     <div class="card-head" style="margin-top:20px"><div><span class="card-kicker">Langkah 2 — Nama Project</span><h2>Nama project</h2></div></div>
     <label class="field">

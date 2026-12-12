@@ -20,15 +20,20 @@
   </div>
   <form method="post" action="{{ url_for('bot.bot_config_page') }}" data-bot-config-form>
     <div class="form-grid">
-      <label class="field">
+      <div class="field">
         <span class="field-label">Runtime</span>
-        <select name="runtime" data-bot-runtime-input>
-          <option value="auto" {% if status.runtime == 'auto' %}selected{% endif %}>Otomatis (deteksi project)</option>
-          <option value="node" {% if status.runtime == 'node' %}selected{% endif %}>Node.js</option>
-          <option value="python" {% if status.runtime == 'python' %}selected{% endif %}>Python</option>
-        </select>
-        <span class="field-help">Node: package.json + lockfile (npm/pnpm/yarn) dan script start bila ada. Python: requirements.txt/pyproject.toml dengan venv khusus project.</span>
-      </label>
+        {% if status.runtime in ['node', 'python'] %}
+          <p style="margin:4px 0"><strong>{{ 'Node.js' if status.runtime == 'node' else 'Python' }}{% if status.runtime == 'node' and status.bot.node_version %} v{{ status.bot.node_version }}.x{% endif %}{% if status.runtime == 'python' and status.python_version %} {{ status.python_version }}{% endif %}</strong> <span class="badge" data-tone="idle">terkunci</span></p>
+          <span class="field-help">Runtime project dikunci sejak project dibuat dan tidak dapat diganti. Untuk runtime berbeda, buat project baru lewat halaman Project Baru.</span>
+        {% else %}
+          <select name="runtime" data-bot-runtime-input>
+            <option value="auto" selected>Otomatis (deteksi project)</option>
+            <option value="node">Node.js</option>
+            <option value="python">Python</option>
+          </select>
+          <span class="field-help">Pilih runtime pertama project ini — setelah tersimpan, runtime terkunci permanen. Node: package.json + lockfile dan script start bila ada. Python: requirements.txt/pyproject.toml dengan venv khusus project.</span>
+        {% endif %}
+      </div>
       <label class="field">
         <span class="field-label">Nama project</span>
         <input type="text" name="project_name" data-bot-name-input value="{{ status.project_name or '' }}" placeholder="mis. nakano-md" maxlength="64" spellcheck="false">
