@@ -457,6 +457,12 @@ def summarize_install_failure(lines: list[str]) -> str:
         line = str(raw).strip()
         if line.startswith("npm error"):
             germane.append(line)
+    if not germane:
+        # pip (Python): kegagalan fatal diawali "ERROR:" / berisi traceback akhir.
+        for raw in lines:
+            line = str(raw).strip()
+            if line.startswith("ERROR:") or "error:" in line.lower():
+                germane.append(line)
     picked: list[str] = []
     for prefix in ("npm error code", "npm error path", "npm error command"):
         for line in germane:
@@ -1289,8 +1295,9 @@ class KochRunner:
             "const missing=[]; const loadErrors=[];\n"
             "for(const dep of deps){const dir=path.join(base,'node_modules',...dep.split('/'));\n"
             " if(!fs.existsSync(path.join(dir,'package.json'))){missing.push(dep);continue;}\n"
-            " try{req.resolve(dep);}catch(e){if(e.code==='ERR_PACKAGE_PATH_NOT_EXPORTED'){}else{missing.push(dep);continue;}}\n"
-            " try{req(dep);}catch(e){if(e.code==='ERR_REQUIRE_ESM'){}else{loadErrors.push(dep+': '+(e.code||'')+' '+String(e.message||e).split('\\n')[0]);}}}\n"
+            " let restricted=false;\n"
+            " try{req.resolve(dep);}catch(e){if(e.code==='ERR_PACKAGE_PATH_NOT_EXPORTED'){restricted=true;}else{missing.push(dep);continue;}}\n"
+            " if(!restricted){try{req(dep);}catch(e){if(e.code==='ERR_REQUIRE_ESM'){}else{loadErrors.push(dep+': '+(e.code||'')+' '+String(e.message||e).split('\\n')[0]);}}}}\n"
             "console.log('VALIDATION_JSON '+JSON.stringify({missing,loadErrors}));\n"
         )
         script_path = Path(self.config.get("config_dir") or ".") / "validate-deps.js"
@@ -1334,11 +1341,17 @@ class KochRunner:
         if lock.is_file():
             try:
                 data = json.loads(lock.read_text(encoding="utf-8", errors="ignore"))
+                seen_names: set[str] = set()
                 for key, meta in (data.get("packages") or {}).items():
-                    if not key.startswith("node_modules/"):
+                    if not key.startswith("node_modules/") or not isinstance(meta, dict) or not meta.get("hasInstallScript"):
                         continue
-                    tail = key[len("node_modules/"):].strip("/")
-                    if tail and "/node_modules/" not in tail and isinstance(meta, dict) and meta.get("hasInstallScript"):
+                    # Semua tingkat tree: paket nested (node_modules/a/node_modules/b)
+                    # yang script-nya dilewati fase 1 tetap harus di-rebuild walau
+                    # namanya sudah muncul sebagai top-level — npm rebuild <nama>
+                    # menangani instance bernama sama di seluruh tree.
+                    tail = key.rsplit("node_modules/", 1)[-1].strip("/")
+                    if tail and tail not in seen_names:
+                        seen_names.add(tail)
                         names.append(tail)
                 return names
             except (ValueError, OSError):
@@ -1485,11 +1498,9 @@ class KochRunner:
             status = "success"
         else:
             status = "failed"
+        # Status terminal tidak pernah membawa "paket saat ini": nama paket
+        # terakhir yang basi tidak boleh tampil seolah instalasi berjalan.
         final_current = None
-        if status == "installing":
-            final_current = None
-        elif status == "success":
-            final_current = self._newest_package_name(base, runtime, sorted(_installed_package_names(base, runtime) - initial) or [])
         # defer_final_success: pemanggil menjalankan fase lanjutan
         # (rebuild script/validasi) dan menulis status akhir sendiri;
         # payload sukses di sini akan berbohong bila fase lanjutan belum
@@ -1682,6 +1693,10 @@ class KochRunner:
                         degraded[name] = f"{name}: timeout script instalasi ({exc})"
                         self.emit(f"Script instalasi {name} timeout; paket ditandai terdegradasi.", "stderr")
                         continue
+                    except Exception as exc:  # proses gagal spawn dsb: degradasi, bukan status menggantung
+                        degraded[name] = f"{name}: {type(exc).__name__}: {exc}"
+                        self.emit(f"Script instalasi {name} gagal dijalankan; paket ditandai terdegradasi.", "stderr")
+                        continue
                     if rcode != 0:
                         summary = summarize_install_failure(self._output_tail)
                         hint = ""
@@ -1707,6 +1722,9 @@ class KochRunner:
                         raise
                     except TimeoutError as exc:
                         degraded[f"<root> {script_name}"] = str(exc)
+                        continue
+                    except Exception as exc:
+                        degraded[f"<root> {script_name}"] = f"{type(exc).__name__}: {exc}"
                         continue
                     if rcode != 0:
                         degraded[f"<root> {script_name}"] = summarize_install_failure(self._output_tail)
@@ -1782,7 +1800,9 @@ class KochRunner:
         self.emit(f"Menginstal dependency menggunakan {label}...")
         code = self._run_install_with_progress(cmd, base, "python")
         if code != 0:
-            raise RuntimeError(f"{label} gagal dengan exit code {code}.")
+            raise RuntimeError(
+                f"{label} gagal dengan exit code {code}: {summarize_install_failure(self._output_tail)}"
+            )
         self._write_deps_state("python", base)
         self.emit("Dependency berhasil diinstal.")
 

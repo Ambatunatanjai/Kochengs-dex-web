@@ -198,12 +198,13 @@ function Get-PersistentFingerprint {
     $count = 0
     $latestTicks = [long]0
     foreach ($source in (Get-PersistentSources)) {
-      # npm-cache dikecualikan dari fingerprint: cache berubah setiap detik
-      # selama instalasi berjalan. Tanpa pengecualian ini loop sesi akan
-      # memicu snapshot (salin+zip+unggah) berulang-ulang di tengah
-      # instalasi dan memperlambatnya secara nyata. Cache tetap ikut
-      # snapshot berkala/final (lihat Sync-PersistentData).
-      foreach ($file in (Get-PersistentFilesResilient -Path $source.Path -ExtraSkipDirs @("npm-cache"))) {
+      # npm-cache & browser-cache dikecualikan dari fingerprint: keduanya
+      # berubah setiap detik selama instalasi berjalan (unduh tarball /
+      # browser binary). Tanpa pengecualian ini loop sesi akan memicu
+      # snapshot (salin+zip+unggah) berulang-ulang di tengah instalasi dan
+      # memperlambatnya secara nyata. Cache tetap ikut snapshot
+      # berkala/final (lihat Sync-PersistentData).
+      foreach ($file in (Get-PersistentFilesResilient -Path $source.Path -ExtraSkipDirs @("npm-cache", "browser-cache"))) {
         try {
           if ($file.Attributes -band [IO.FileAttributes]::ReparsePoint) { continue }
           $count++
@@ -356,7 +357,7 @@ function Sync-PersistentData {
           # tengah jalan berisiko mengambil file setengah tertulis dan
           # menghabiskan IO untuk zip besar. Cache ikut snapshot setelah
           # instalasi selesai / sesi berakhir (runner sudah berhenti).
-          if ($depsActive -and $source.Name -eq "kochengsdex-data" -and $relative -like "npm-cache\*") { continue }
+          if ($depsActive -and $source.Name -eq "kochengsdex-data" -and ($relative -like "npm-cache\*" -or $relative -like "browser-cache\*")) { continue }
           $candidates.Add([PSCustomObject]@{
             FullName = $file.FullName; Length = [long]$file.Length
             Source = $source.Name; Relative = $relative
@@ -384,7 +385,7 @@ function Sync-PersistentData {
     # berikutnya — hanya terisi setelah instalasi selesai), 3) sisanya.
     # Urutan ini mencegah file media besar menghabiskan kuota snapshot
     # sebelum cache yang kecil-kecil namun menentukan kecepatan instalasi.
-    $ordered = @($candidates | Where-Object { $_.Important } | Sort-Object Length) + @($candidates | Where-Object { -not $_.Important -and $_.Source -eq "kochengsdex-data" -and $_.Relative -like "npm-cache\*" } | Sort-Object Length) + @($candidates | Where-Object { -not $_.Important -and -not ($_.Source -eq "kochengsdex-data" -and $_.Relative -like "npm-cache\*") } | Sort-Object Length)
+    $ordered = @($candidates | Where-Object { $_.Important } | Sort-Object Length) + @($candidates | Where-Object { -not $_.Important -and $_.Source -eq "kochengsdex-data" -and ($_.Relative -like "npm-cache\*" -or $_.Relative -like "browser-cache\*") } | Sort-Object Length) + @($candidates | Where-Object { -not $_.Important -and -not ($_.Source -eq "kochengsdex-data" -and ($_.Relative -like "npm-cache\*" -or $_.Relative -like "browser-cache\*")) } | Sort-Object Length)
     foreach ($candidate in $ordered) {
       $label = "$($candidate.Source)/$($candidate.Relative)"
       if ($candidate.Length -gt $PersistentFileMax) {

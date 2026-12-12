@@ -813,6 +813,37 @@ def test_summarize_install_failure_surfaces_first_fatal():
     assert "404" in text
 
 
+def test_packages_with_install_scripts_includes_nested_deduped(tmp_path):
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    proj = tmp_path / "proj"
+    proj.mkdir()
+    (proj / "package-lock.json").write_text(
+        json.dumps(
+            {
+                "lockfileVersion": 3,
+                "packages": {
+                    "": {},
+                    "node_modules/a": {"hasInstallScript": True},
+                    "node_modules/a/node_modules/nested-native": {"hasInstallScript": True},
+                    "node_modules/b/node_modules/nested-native": {"hasInstallScript": True},
+                    "node_modules/plain": {},
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert runner._packages_with_install_scripts(proj) == ["a", "nested-native"]
+
+
+def test_summarize_install_failure_pip_lines():
+    module = _load_runner_module()
+    text = module.summarize_install_failure(
+        ["Collecting foo", "ERROR: Could not find a version that satisfies foo==9.9"]
+    )
+    assert "ERROR: Could not find a version" in text
+
+
 def test_validate_node_deps_missing_loadable_and_degraded(tmp_path):
     import shutil
 
