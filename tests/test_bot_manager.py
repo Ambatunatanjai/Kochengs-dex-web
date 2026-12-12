@@ -968,6 +968,59 @@ def test_validate_node_deps_esm_top_level_await_is_not_failure(tmp_path):
     assert error and "broken-esm" in error  # ESM yang benar-benar gagal tetap gagal
 
 
+def _wait_bot_exit(runner, expected_code, timeout=15.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        if runner._bot_exit_code == expected_code and runner._bot_proc is None:
+            return True
+        time.sleep(0.05)
+    return False
+
+
+def test_bot_crash_stderr_captured_in_logs_and_error(tmp_path):
+    """Bot mati cepat dengan stderr: penyebab asli harus ada di log
+    Console DAN di _bot_error — bukan pesan generik 'exit code 1'."""
+    import sys as _sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    script = tmp_path / "crash_bot.py"
+    script.write_text(
+        "import sys\n"
+        "sys.stderr.write('TypeError: simulated startup failure\\n')\n"
+        "sys.stderr.write('    at fake (bot.js:1:1)\\n')\n"
+        "sys.stderr.flush()\n"
+        "sys.exit(3)\n",
+        encoding="utf-8",
+    )
+    runner.start_bot([_sys.executable, str(script)], "python", "crash-test", cwd=tmp_path)
+    assert _wait_bot_exit(runner, 3)
+    runner._join_bot_readers(timeout=5.0)
+    items = runner._drain_logs()
+    err_lines = [i["line"] for i in items if i["stream"] == "stderr"]
+    assert any("simulated startup failure" in line for line in err_lines)
+    assert any("bot.js:1:1" in line for line in err_lines)  # stack trace utuh
+    assert runner._bot_status == "crashed"
+    assert "exit code 3" in (runner._bot_error or "")
+    assert "simulated startup failure" in (runner._bot_error or "")
+
+
+def test_bot_clean_exit_zero_no_error(tmp_path):
+    import sys as _sys
+
+    module = _load_runner_module()
+    runner = _make_runner(module, tmp_path)
+    script = tmp_path / "ok_bot.py"
+    script.write_text("print('hello from bot', flush=True)\n", encoding="utf-8")
+    runner.start_bot([_sys.executable, str(script)], "python", "ok-test", cwd=tmp_path)
+    assert _wait_bot_exit(runner, 0)
+    runner._join_bot_readers(timeout=5.0)
+    items = runner._drain_logs()
+    assert any("hello from bot" in i["line"] for i in items if i["stream"] == "stdout")
+    assert runner._bot_status == "offline"
+    assert runner._bot_error is None
+
+
 def test_validate_node_deps_optional_missing_is_warning_not_failure(tmp_path):
     """optionalDependencies yang tidak terpasang di platform ini tidak
     boleh menggagalkan validasi (dan memicu instalasi ulang berputar)."""
