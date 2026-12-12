@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+import io
+import zipfile
 from datetime import datetime, timedelta, timezone
 
-from conftest import login_client, save_config
+from conftest import login_client, make_persistent_zip, save_config
 
-from web import db, rdp, rdp_scheduler
+from web import db, rdp, rdp_scheduler, rdp_storage
 
 PASSWORD = "VeryStrongPassword1"
 FULL_NAME = "alice/kochengsdex-rdp"
@@ -265,21 +267,17 @@ def test_persistent_toggle_keeps_data_and_storage_id(app, client, fake_github):
 
 
 def test_persistent_reset_deletes_only_own_data(app, client, fake_github):
-    _alice_id, alice_csrf = login_client(app, client)
+    alice_id, alice_csrf = login_client(app, client)
     save_config(client, csrf=alice_csrf, rdp_password=PASSWORD)
     client.post("/api/persistent", json={"enabled": True}, headers={"X-CSRF-Token": alice_csrf})
 
-    _bob_id, bob_csrf = login_client(app, client, login="bob", github_id=2)
+    bob_id, bob_csrf = login_client(app, client, login="bob", github_id=2)
     assert save_config(client, csrf=bob_csrf, rdp_password=PASSWORD).status_code == 200
+    client.post("/api/persistent", json={"enabled": True}, headers={"X-CSRF-Token": bob_csrf})
 
-    fake_github.seed_repo(
-        FULL_NAME,
-        files={"persistent-data/desktop/catatan.txt": "milik alice"},
-    )
-    fake_github.seed_repo(
-        BOB_FULL_NAME,
-        files={"persistent-data/desktop/catatan.txt": "milik bob"},
-    )
+    with app.app_context():
+        rdp_storage.save_archive(alice_id, make_persistent_zip({"desktop/catatan.txt": "milik alice"}))
+        rdp_storage.save_archive(bob_id, make_persistent_zip({"desktop/catatan.txt": "milik bob"}))
 
     # Bob kembali login sebagai alice untuk reset miliknya sendiri:
     _alice2, alice_csrf2 = login_client(app, client)
@@ -291,9 +289,13 @@ def test_persistent_reset_deletes_only_own_data(app, client, fake_github):
     reset = client.post("/api/persistent/reset", json={"confirm": True}, headers={"X-CSRF-Token": alice_csrf2})
     assert reset.status_code == 200, reset.get_json()
     assert reset.get_json()["deleted_files"] == 1
-    assert fake_github.deleted_files == [(FULL_NAME, "persistent-data/desktop/catatan.txt")]
+    with app.app_context():
+        assert rdp_storage.read_archive(alice_id) is None
+        bob_data = rdp_storage.read_archive(bob_id)
     # Data bob tidak tersentuh.
-    assert fake_github.files[BOB_FULL_NAME]["persistent-data/desktop/catatan.txt"] == b"milik bob"
+    assert bob_data is not None
+    with zipfile.ZipFile(io.BytesIO(bob_data)) as archive:
+        assert archive.read("persistent-data/desktop/catatan.txt") == b"milik bob"
 
     after = reset.get_json()["persistent"]
     assert after["file_count"] == 0

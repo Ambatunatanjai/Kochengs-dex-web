@@ -5,12 +5,17 @@ from __future__ import annotations
 import io
 import zipfile
 
-from conftest import login_client, save_config
+from conftest import login_client, make_persistent_zip, save_config
 
-from web import db, rdp
+from web import db, rdp, rdp_storage
 
 PASSWORD = "VeryStrongPassword1"
 FULL_NAME = "alice/kochengsdex-rdp"
+
+
+def seed_archive(app, user_id, files):
+    with app.app_context():
+        rdp_storage.save_archive(user_id, make_persistent_zip(files))
 
 
 def start_plain(client, csrf, **payload):
@@ -122,10 +127,12 @@ def test_resources_payload_uses_runner_metrics(app, client, fake_github):
 def test_storage_refresh_reads_actual_repo_and_persistent_sizes(app, client, fake_github):
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
-    fake_github.seed_repo(
-        FULL_NAME,
-        files={"persistent-data/desktop/a.txt": "12345", "persistent-data/docs/b.md": "123"},
+    seed_archive(
+        app,
+        user_id,
+        {"desktop/a.txt": "12345", "docs/b.md": "123"},
     )
+    fake_github.seed_repo(FULL_NAME)
     fake_github.repos[FULL_NAME]["size"] = 2048
 
     with app.app_context():
@@ -140,20 +147,20 @@ def test_storage_refresh_reads_actual_repo_and_persistent_sizes(app, client, fak
 
 
 def test_backup_create_list_restore_delete(app, client, fake_github):
-    _user_id, csrf = login_client(app, client)
+    user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
-    fake_github.seed_repo(
-        FULL_NAME,
-        files={
-            "persistent-data/desktop/catatan.txt": "isi-catatan",
-            "persistent-data/kochengsdex-data/app/config.txt": "cfg",
-        },
+    seed_archive(
+        app,
+        user_id,
+        {"desktop/catatan.txt": "isi-catatan", "kochengsdex-data/app/config.txt": "cfg"},
     )
 
     created = client.post("/api/backups/create", json={}, headers={"X-CSRF-Token": csrf})
     assert created.status_code == 200, created.get_json()
     name = created.get_json()["name"]
-    zip_bytes = fake_github.files[FULL_NAME][f"backups/{name}"]
+    with app.app_context():
+        backup_path = rdp_storage.backup_root(user_id) / name
+        zip_bytes = backup_path.read_bytes()
     with zipfile.ZipFile(io.BytesIO(zip_bytes)) as archive:
         names = archive.namelist()
     assert "persistent-data/desktop/catatan.txt" in names
@@ -163,15 +170,20 @@ def test_backup_create_list_restore_delete(app, client, fake_github):
     assert [b["name"] for b in listing["backups"]] == [name]
     assert listing["backups"][0]["created_at"]
 
-    # Ubah data tersimpan, lalu restore harus mengembalikan isi arsip.
-    fake_github.files[FULL_NAME]["persistent-data/desktop/catatan.txt"] = b"berubah"
+    # Ubah arsip aktif, lalu restore harus mengembalikan isi backup.
+    seed_archive(app, user_id, {"desktop/catatan.txt": "berubah"})
     restored = client.post("/api/backups/restore", json={"name": name}, headers={"X-CSRF-Token": csrf})
     assert restored.status_code == 200, restored.get_json()
-    assert fake_github.files[FULL_NAME]["persistent-data/desktop/catatan.txt"] == b"isi-catatan"
+    with app.app_context():
+        data = rdp_storage.read_archive(user_id)
+    assert data is not None
+    with zipfile.ZipFile(io.BytesIO(data)) as archive:
+        assert archive.read("persistent-data/desktop/catatan.txt") == b"isi-catatan"
 
     deleted = client.post("/api/backups/delete", json={"name": name}, headers={"X-CSRF-Token": csrf})
     assert deleted.status_code == 200
-    assert f"backups/{name}" not in fake_github.files[FULL_NAME]
+    with app.app_context():
+        assert not (rdp_storage.backup_root(user_id) / name).exists()
 
 
 def test_backup_rejects_traversal_and_blocks_while_active(app, client, fake_github):
@@ -186,7 +198,6 @@ def test_backup_rejects_traversal_and_blocks_while_active(app, client, fake_gith
     assert traversal.status_code == 400
 
     start_plain(client, csrf, duration_minutes=60)
-    fake_github.files[FULL_NAME]["persistent-data/a.txt"] = b"x"
     blocked = client.post("/api/backups/create", json={}, headers={"X-CSRF-Token": csrf})
     assert blocked.status_code == 409
 
@@ -194,7 +205,6 @@ def test_backup_rejects_traversal_and_blocks_while_active(app, client, fake_gith
 def test_backup_requires_existing_persistent_data(app, client, fake_github):
     _user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
-    fake_github.seed_repo(FULL_NAME)
 
     response = client.post("/api/backups/create", json={}, headers={"X-CSRF-Token": csrf})
     assert response.status_code == 400
@@ -259,7 +269,7 @@ def test_outdated_template_is_reuploaded_on_start(app, client, fake_github):
     files = fake_github.files[FULL_NAME]
     assert "Downloads" in files["scripts/setup.ps1"].decode()
     marker = _json.loads(files[".kochengsdex.json"])
-    assert marker["template_version"] == 11
+    assert marker["template_version"] == 12
     assert files["connection.json"] == b"sentinel-connection"
     assert files["persistent-data/downloads/test-persistent.txt"] == b"isi-file"
 
@@ -294,7 +304,7 @@ def test_backup_auto_preferences_and_scheduler_creation(app, client, fake_github
 
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
-    fake_github.seed_repo(FULL_NAME, files={"persistent-data/downloads/test-persistent.txt": "isi"})
+    seed_archive(app, user_id, {"downloads/test-persistent.txt": "isi"})
 
     bad = client.post(
         "/api/backups/preferences",
@@ -385,17 +395,17 @@ def test_auto_restore_preference_reaches_runner_secret(app, client, fake_github)
 
 
 def test_backup_page_shows_summary_and_auto_settings(app, client, fake_github):
-    _user_id, csrf = login_client(app, client)
+    user_id, csrf = login_client(app, client)
     save_config(client, rdp_password=PASSWORD)
-    fake_github.seed_repo(
-        FULL_NAME, files={"persistent-data/a.txt": "x", "backups/backup-20260101-010203.zip": "zip-bytes"}
-    )
+    seed_archive(app, user_id, {"a.txt": "x"})
+    with app.app_context():
+        rdp_storage.create_backup(user_id)
 
     body = client.get("/backup").get_data(as_text=True)
     assert "Backup Terakhir" in body
     assert "Ukuran Data Tersimpan" in body
     assert "Jumlah Backup" in body
-    assert "backup-20260101-010203.zip" in body
+    assert "backup-" in body
     assert "Backup Otomatis" in body
     assert "data-backup-auto-restore-toggle" in body
     assert "Buat Backup" in body

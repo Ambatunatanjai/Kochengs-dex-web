@@ -6,10 +6,10 @@ import re
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
-from conftest import login_client, save_config
+from conftest import login_client, make_persistent_zip, save_config
 
 from web import backup as backup_service
-from web import db
+from web import db, rdp_storage
 
 ROOT = Path(__file__).resolve().parent.parent
 FULL_NAME = "alice/kochengsdex-rdp"
@@ -51,6 +51,14 @@ def test_human_dt_renders_wib(app):
         assert db.parse_iso("2026-12-11T09:30:00+00:00").hour == 9
 
 
+def _seed_archive(app, user_id, files=None):
+    with app.app_context():
+        rdp_storage.save_archive(
+            user_id,
+            make_persistent_zip(files or {"desktop/a.txt": "x"}),
+        )
+
+
 def test_activity_and_backup_pages_show_wib(app, client, fake_github):
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password="VeryStrongPassword1")
@@ -63,7 +71,7 @@ def test_activity_and_backup_pages_show_wib(app, client, fake_github):
     activity = client.get("/activity").get_data(as_text=True)
     assert "11 Desember 2026, 16.30 WIB" in activity
 
-    fake_github.seed_repo(FULL_NAME, files={"persistent-data/a.txt": "x"})
+    _seed_archive(app, user_id)
     created = client.post("/api/backups/create", json={}, headers={"X-CSRF-Token": csrf})
     assert created.status_code == 200
     backup_page = client.get("/backup").get_data(as_text=True)
@@ -134,7 +142,7 @@ def test_backup_interval_change_applies_immediately(app, client, fake_github):
 
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password="VeryStrongPassword1")
-    fake_github.seed_repo(FULL_NAME, files={"persistent-data/a.txt": "x"})
+    _seed_archive(app, user_id)
 
     client.post(
         "/api/backups/preferences",
@@ -154,16 +162,14 @@ def test_backup_interval_change_applies_immediately(app, client, fake_github):
 
 
 def test_auto_backup_failure_is_recorded(app, client, fake_github, monkeypatch):
-    from web.github import GitHubError
-
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password="VeryStrongPassword1")
-    fake_github.seed_repo(FULL_NAME, files={"persistent-data/a.txt": "x"})
+    _seed_archive(app, user_id)
 
-    def failing_upload(full_name, files, message):
-        raise GitHubError("Server GitHub error (HTTP 500).", status=500)
+    def failing_backup(user_id_arg):
+        raise ValueError("Storage panel sedang tidak dapat ditulis (uji).")
 
-    monkeypatch.setattr(fake_github, "upload_files", failing_upload)
+    monkeypatch.setattr(rdp_storage, "create_backup", failing_backup)
 
     with app.app_context():
         prefs = backup_service.set_backup_preferences(user_id, {"enabled": True, "interval_minutes": 60})
@@ -180,7 +186,7 @@ def test_auto_backup_skips_while_operation_lock_held(app, client, fake_github):
 
     user_id, csrf = login_client(app, client)
     save_config(client, rdp_password="VeryStrongPassword1")
-    fake_github.seed_repo(FULL_NAME, files={"persistent-data/a.txt": "x"})
+    _seed_archive(app, user_id)
     client.post(
         "/api/backups/preferences",
         json={"enabled": True, "interval_minutes": 5},

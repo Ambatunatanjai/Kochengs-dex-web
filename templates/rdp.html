@@ -123,10 +123,9 @@
       <span class="badge" data-persistent-badge data-tone="{{ 'ok' if persistent.enabled else 'idle' }}">{{ 'Aktif' if persistent.enabled else 'Nonaktif' }}</span>
     </div>
     <p class="control-note">
-      Data kerja RDP (folder <span class="mono">C:\KochengsdexData</span>, Desktop, dan Documents) disimpan di
-      <span class="mono">persistent-data/</span> pada repository GitHub pribadi Anda sendiri —
-      di-restore sebelum sesi siap dipakai dan di-snapshot berkala selama sesi berjalan. Karena melekat pada
-      repository dan akun Anda, data tetap tersedia meskipun alamat IP sesi baru berbeda.
+      Data kerja RDP (folder <span class="mono">C:\KochengsdexData</span>, Desktop, dan Documents) disimpan sebagai arsip zip di storage panel Kochengsdex (bukan repository GitHub) —
+      di-restore sebelum sesi siap dipakai dan diunggah berkala selama sesi berjalan. Karena tersimpan di
+      panel, data tetap tersedia meskipun alamat IP sesi baru berbeda.
       <span>Batas {{ persistent.max_mb }} MB;</span> arsip backup dikelola di halaman <a href="{{ url_for('dashboard.backup_page') }}">Backup</a>.
     </p>
     <form method="post" action="{{ url_for('dashboard.dashboard_persistent_native') }}" data-persistent-form>
@@ -135,7 +134,7 @@
         <input type="checkbox" name="persistent_enabled" value="1" data-persistent-toggle {% if persistent.enabled %}checked{% endif %}>
         <span>
           <strong>Aktifkan penyimpanan data</strong>
-          <span>Data disimpan di repository Anda dan dipakai kembali pada sesi berikutnya.</span>
+          <span>Data disimpan di storage panel dan dipakai kembali pada sesi berikutnya.</span>
         </span>
       </label>
       <p class="alert alert-warning" data-persistent-note{% if persistent.enabled %} hidden{% endif %}>
@@ -150,13 +149,13 @@
       </div>
       <div class="form-row persistent-actions">
         <button class="btn btn-primary" type="submit" data-persistent-save>Simpan pengaturan penyimpanan</button>
-        <button class="btn btn-ghost" type="button" data-persistent-refresh>Perbarui ukuran dari repository</button>
+        <button class="btn btn-ghost" type="button" data-persistent-refresh>Perbarui ukuran dari storage panel</button>
         <span class="inline-hint" data-persistent-apply-note></span>
       </div>
     </form>
     <div class="persistent-reset">
       <h3>Reset data tersimpan</h3>
-      <p class="control-note">Menghapus <strong>seluruh</strong> data di <span class="mono">persistent-data/</span> milik Anda secara permanen dari repository. Tindakan ini tidak dapat dibatalkan dan tidak memengaruhi data pengguna lain.</p>
+      <p class="control-note">Menghapus <strong>seluruh</strong> arsip <span class="mono">persistent-data/</span> milik Anda secara permanen dari storage panel, termasuk salinan backup. Tindakan ini tidak dapat dibatalkan dan tidak memengaruhi data pengguna lain.</p>
       <form method="post" action="{{ url_for('dashboard.dashboard_persistent_reset_native') }}" data-persistent-reset-form>
         <input type="hidden" name="csrf_token" value="{{ csrf_token() }}">
         <label class="checkbox-field inline">

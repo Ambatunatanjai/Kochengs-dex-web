@@ -741,7 +741,7 @@
           : ` Durasi terpilih: ${durationLabel(runSelection.duration_minutes)}.` +
             (runSelection.auto_run_enabled ? " Auto-run aktif untuk durasi 6 jam." : "") +
             (runSelection.persistent_enabled
-              ? " Penyimpanan data RDP aktif: data akan di-restore dari repository Anda."
+              ? " Penyimpanan data RDP aktif: data akan di-restore dari storage panel."
               : " Penyimpanan data RDP nonaktif: data tersimpan tidak dipakai sesi ini.");
     try {
       const confirmed = await confirmAction({
@@ -819,7 +819,7 @@
     try {
       const data = await api("/api/persistent?refresh=1");
       syncPersistentControls(data.persistent);
-      toast("Ukuran data tersimpan diperbarui dari repository.", "success");
+      toast("Ukuran data tersimpan diperbarui dari storage panel.", "success");
     } catch (error) {
       toast(error.message || "Ukuran data tersimpan gagal diperbarui.", "error");
     } finally {
@@ -832,7 +832,7 @@
     const confirmed = await confirmAction({
       title: "Reset data RDP tersimpan?",
       message:
-        "Seluruh file di persistent-data/ pada repository Anda akan dihapus secara permanen dan tidak dapat dikembalikan. Data pengguna lain tidak terpengaruh.",
+        "Seluruh arsip di storage panel milik Anda akan dihapus secara permanen dan tidak dapat dikembalikan. Data pengguna lain tidak terpengaruh.",
       accept: "Ya, reset permanen",
       danger: true,
     });

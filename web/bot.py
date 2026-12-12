@@ -32,7 +32,7 @@ from flask import (
     send_file,
 )
 
-from . import agent_tokens, db, rdp, security
+from . import agent_tokens, db, rdp, rdp_storage, security
 from .crypto import EncryptionError
 from .extensions import limiter
 from .github import GitHubError
@@ -1253,6 +1253,69 @@ def agent_project_file():
     if not target.is_file():
         return jsonify({"ok": False, "error": "File tidak ditemukan di project."}), 404
     return send_file(target, mimetype="application/octet-stream", conditional=True)
+
+
+# ---------------------------------------------------------------------------
+# Persistent data RDP: arsip zip di storage panel (BUKAN repository Git)
+# ---------------------------------------------------------------------------
+@bp.get("/api/agent3/persistent/archive")
+@limiter.limit("60 per minute")
+def agent_persistent_archive():
+    """Unduh arsip persistent-data terakhir untuk direstore runner.
+
+    404 berarti belum ada arsip; runner memulai sesi dengan data kosong.
+    """
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    data = rdp_storage.read_archive(int(row["user_id"]))
+    if data is None:
+        return jsonify({"ok": False, "error": "Belum ada arsip persistent data."}), 404
+    return send_file(
+        io.BytesIO(data),
+        mimetype="application/zip",
+        as_attachment=True,
+        download_name="persistent-data.zip",
+        conditional=False,
+    )
+
+
+@bp.post("/api/agent3/persistent/archive")
+@limiter.limit("30 per minute")
+def agent_persistent_upload():
+    """Terima snapshot persistent-data (raw zip body) dari runner.
+
+    Validasi anti zip-slip, batas ukuran/jumlah file, lalu tulis atomik ke
+    storage panel. Data tidak pernah menyentuh repository Git sehingga tidak
+    ada secret/personal data yang dapat memicu push protection.
+    """
+    row = _agent_auth()
+    if row is None:
+        return jsonify({"ok": False, "error": "Token agent tidak valid."}), 401
+    limit = rdp_storage.max_compressed_bytes()
+    if request.content_length is not None and request.content_length > limit:
+        return jsonify({"ok": False, "error": "Ukuran arsip melebihi batas."}), 413
+    data = request.get_data(cache=False)
+    if not data:
+        return jsonify({"ok": False, "error": "Body arsip kosong."}), 400
+    if len(data) > limit:
+        return jsonify({"ok": False, "error": "Ukuran arsip melebihi batas."}), 413
+    user_id = int(row["user_id"])
+    try:
+        info = rdp_storage.save_archive(user_id, data)
+    except ValueError as exc:
+        return jsonify({"ok": False, "error": str(exc)}), 400
+    except OSError:
+        current_app.logger.exception("Gagal menyimpan arsip persistent user=%s", user_id)
+        return jsonify({"ok": False, "error": "Arsip persistent tidak dapat disimpan di panel."}), 500
+    return jsonify(
+        {
+            "ok": True,
+            "file_count": int(info.get("file_count") or 0),
+            "size_bytes": int(info.get("size_bytes") or 0),
+            "sha256": info.get("sha256"),
+        }
+    )
 
 
 def _apply_bot_status(user_id: int, status_data: dict[str, Any]) -> None:

@@ -17,7 +17,7 @@ from typing import Any
 
 from flask import current_app
 
-from . import agent_tokens, db, gateway
+from . import agent_tokens, db, gateway, rdp_storage
 from .crypto import EncryptionError, decrypt_text, encrypt_text, generate_password
 from .github import GitHubClient, GitHubError
 from .tailscale import validate_auth_key
@@ -900,10 +900,10 @@ def persistent_payload(user_id: int) -> dict[str, Any]:
 def set_persistent_enabled(user_id: int, enabled: bool) -> dict[str, Any]:
     """Aktifkan/nonaktifkan persistent storage untuk sesi berikutnya.
 
-    Menonaktifkan TIDAK menghapus data lama: file di persistent-data/ pada
-    repository pengguna dibiarkan utuh dan hanya tidak dipakai/diperbarui
-    selama nonaktif. Mengaktifkan pertama kali membuat storage_id stabil
-    milik pengguna (tidak bergantung alamat IP sesi).
+    Menonaktifkan TIDAK menghapus data lama: arsip di storage panel
+    dibiarkan utuh dan hanya tidak dipakai/diperbarui selama nonaktif.
+    Mengaktifkan pertama kali membuat storage_id stabil milik pengguna
+    (tidak bergantung alamat IP sesi).
     """
     config = get_config(user_id)
     if config is None:
@@ -921,7 +921,12 @@ def set_persistent_enabled(user_id: int, enabled: bool) -> dict[str, Any]:
 
 
 def _persistent_entries(client: GitHubClient, full_name: str) -> tuple[list[dict[str, Any]], bool]:
-    """Entri blob di bawah folder persistent-data/ pada repository pengguna."""
+    """Entri blob legacy di bawah folder persistent-data/ pada repository.
+
+    Hanya dipakai untuk migrasi satu kali data lama ke storage panel.
+    Data baru tidak pernah ditulis ke repository, jadi fungsi ini tidak
+    dipanggil pada alur simpan/restore normal.
+    """
     prefix = str(_cfg("PERSISTENT_DIR", "persistent-data") or "persistent-data").strip("/") + "/"
     try:
         entries, truncated = client.get_tree_recursive(full_name)
@@ -936,60 +941,37 @@ def _persistent_entries(client: GitHubClient, full_name: str) -> tuple[list[dict
 
 
 def refresh_persistent_size(user_id: int) -> dict[str, Any]:
-    """Hitung ulang ukuran persistent data dari repository dan cache di DB."""
+    """Hitung ulang ukuran arsip persistent di storage panel dan cache di DB.
+
+    Tidak ada panggilan GitHub: data pengguna tidak lagi disimpan di
+    repository, sehingga ukuran dihitung langsung dari arsip panel.
+    """
     config = get_config(user_id)
     if config is None:
         raise ConfigError("Konfigurasi RDP belum dibuat. Simpan konfigurasi terlebih dahulu di Settings.")
-    full_name = f"{config['repo_owner']}/{config['repo_name']}"
-    client = client_for_user(user_id)
-    blobs, truncated = _persistent_entries(client, full_name)
-    total = 0
-    for entry in blobs:
-        try:
-            total += int(entry.get("size") or 0)
-        except (TypeError, ValueError):
-            continue
-    db.execute(
-        "UPDATE rdp_configs SET persistent_file_count = ?, persistent_size_bytes = ?, "
-        "persistent_size_checked_at = ? WHERE user_id = ?",
-        (len(blobs), total, db.iso(), user_id),
-    )
-    payload = persistent_payload(user_id)
-    payload["size_truncated"] = truncated
-    return payload
+    try:
+        rdp_storage.refresh_metadata(user_id)
+    except Exception:
+        current_app.logger.warning("Refresh metadata persistent gagal user=%s", user_id)
+        raise
+    return persistent_payload(user_id)
 
 
 def reset_persistent_data(user_id: int) -> dict[str, Any]:
-    """Hapus SELURUH persistent data milik pengguna dari repository-nya.
+    """Hapus SELURUH arsip persistent + backup milik pengguna di panel.
 
-    Hanya repository milik pengguna ini yang disentuh. Ditolak bila ada sesi
-    aktif (runner yang sedang berjalan dapat menulis snapshot baru dan
-    mengembalikan data yang baru saja dihapus). Setelah terhapus terverifikasi,
-    storage_id dirotasi dan cache ukuran dikosongkan. Preferensi aktif/nonaktif
-    tidak berubah.
+    Ditolak bila ada sesi aktif (runner yang sedang berjalan dapat mengunggah
+    snapshot baru dan mengembalikan data yang baru saja dihapus). Setelah
+    terhapus, storage_id dirotasi dan cache ukuran dikosongkan. Preferensi
+    aktif/nonaktif tidak berubah.
     """
     config = get_config(user_id)
     if config is None:
         raise ConfigError("Konfigurasi RDP belum dibuat.")
     if _active_session_for(user_id):
         raise ActiveSessionError("Hentikan sesi RDP aktif terlebih dahulu sebelum mereset data RDP.")
-    full_name = f"{config['repo_owner']}/{config['repo_name']}"
-    client = client_for_user(user_id)
-    blobs, _truncated = _persistent_entries(client, full_name)
-    deleted = 0
-    for entry in blobs:
-        path = str(entry.get("path", ""))
-        sha = str(entry.get("sha", ""))
-        if not path or not sha:
-            continue
-        client.delete_file(full_name, path, sha, "Kochengsdex: reset persistent RDP data")
-        deleted += 1
-    remaining, _ = _persistent_entries(client, full_name)
-    if remaining:
-        raise ConfigError(
-            f"Reset belum lengkap: {len(remaining)} file masih tersisa di repository. "
-            "Coba lagi beberapa saat, lalu periksa repository Anda."
-        )
+    deleted = rdp_storage.delete_archive(user_id)
+    rdp_storage.purge_backups(user_id)
     now = db.iso()
     db.execute(
         "UPDATE rdp_configs SET persistent_storage_id = ?, persistent_file_count = 0, "
@@ -1516,6 +1498,11 @@ def _provision(app, user_id: int, session_id: int) -> None:
         # di tengah provisioning.
         run_duration = int(_col(session_row, "duration_minutes", 0) or config["session_minutes"])
         run_persistent = bool(_col(session_row, "persistent_enabled", _col(config, "persistent_enabled", 0)))
+        if run_persistent and not str(_cfg("BOT_AGENT_BASE_URL", "") or "").strip():
+            raise ConfigError(
+                "Penyimpanan data RDP memerlukan koneksi panel (BOT_AGENT_BASE_URL). "
+                "Minta administrator mengonfigurasi URL panel publik, lalu coba START lagi."
+            )
 
         _set_progress(session_id, "preparing_repository", "Menyiapkan repository GitHub")
 
@@ -1603,6 +1590,11 @@ def _provision(app, user_id: int, session_id: int) -> None:
         # dari DB segera setelah diteruskan ke runner.
         bot_token = agent_tokens.session_token(session_id)
         bot_base_url = str(_cfg("BOT_AGENT_BASE_URL", "") or "").strip().rstrip("/")
+        if run_persistent and not (bot_token and bot_base_url):
+            raise ConfigError(
+                "Token agent untuk penyimpanan data RDP tidak tersedia pada sesi ini. "
+                "Hentikan sesi lalu coba START lagi."
+            )
         if bot_token and bot_base_url:
             client.set_secret(full_name, "BOT_AGENT_TOKEN", bot_token)
             client.set_secret(full_name, "BOT_AGENT_URL", bot_base_url)
@@ -1617,16 +1609,10 @@ def _provision(app, user_id: int, session_id: int) -> None:
             "PERSISTENT_SYNC_MINUTES",
             str(int(_cfg("PERSISTENT_SYNC_MINUTES", 5) or 5)),
         )
-        # File mirip-secret (mis. .env bot) hanya boleh snapshot ke GitHub
-        # bila repository privat; repo publik tidak pernah menerimanya
-        # (storage panel tetap sumber kebenaran file tersebut).
-        client.set_secret(
-            full_name,
-            "PERSISTENT_INCLUDE_SECRETS",
-            "1"
-            if (run_persistent and str(_col(config, "repo_visibility", "private") or "private").lower() != "public")
-            else "0",
-        )
+        # Persistent data TIDAK pernah disimpan di repository lagi (data
+        # pribadi/session/secret tetap di storage panel). Hapus secret lama
+        # bila ada agar workflow tidak lagi mengira mode repo aktif.
+        _clear_stale_secret("PERSISTENT_INCLUDE_SECRETS")
         client.set_actions_workflow_permissions(full_name)
         db.add_activity(
             user_id,

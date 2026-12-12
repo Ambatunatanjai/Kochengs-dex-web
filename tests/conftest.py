@@ -18,6 +18,16 @@ def now_iso() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="seconds")
 
 
+def make_persistent_zip(files: dict[str, str | bytes]) -> bytes:
+    """Bangun arsip persistent-data valid untuk tes storage panel."""
+    buffer = io.BytesIO()
+    with zipfile.ZipFile(buffer, "w", zipfile.ZIP_DEFLATED) as archive:
+        for path, content in files.items():
+            name = path if path.startswith("persistent-data/") else f"persistent-data/{path}"
+            archive.writestr(name, content)
+    return buffer.getvalue()
+
+
 class FakeGitHub:
     """Klien GitHub palsu untuk menguji alur provisioning tanpa jaringan."""
 
@@ -275,10 +285,12 @@ def app(tmp_path):
         "SECRET_KEY": "x" * 64,
         "ENCRYPTION_KEY": Fernet.generate_key().decode(),
         "DATABASE_PATH": str(tmp_path / "test.sqlite3"),
+        "RDP_STORAGE_ROOT": str(tmp_path / "rdp-storage"),
         "PROVISION_ASYNC": False,
         "RATELIMIT_ENABLED": False,
         "GITHUB_CLIENT_ID": "test-client",
         "GITHUB_CLIENT_SECRET": "test-secret",
+        "BOT_AGENT_BASE_URL": "https://panel.test",
         "SESSION_COOKIE_SECURE": False,
         "RUN_DISCOVERY_ATTEMPTS": 1,
         "RUN_DISCOVERY_DELAY": 0,

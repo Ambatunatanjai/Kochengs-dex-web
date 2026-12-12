@@ -37,6 +37,11 @@ PUBLIC_ENDPOINTS = {
     "bot.agent_config",
     "bot.agent_events",
     "bot.agent_result",
+    # Arsip persistent RDP diunduh/diunggah runner dengan token agent
+    # (bukan cookie), sehingga CSRF cookie tidak relevan; handler tetap
+    # memverifikasi token sesi sebelum menyentuh data.
+    "bot.agent_persistent_archive",
+    "bot.agent_persistent_upload",
 }
 
 # Endpoint yang tetap boleh diakses pengguna Google yang belum
@@ -94,6 +99,8 @@ def has_github_credential(user_id: int) -> bool:
 
 def is_banned(user) -> bool:
     return str(_row_get(user, "status", "active") or "active").lower() == "banned"
+
+
 CSRF_SESSION_KEY = "_csrf_token"
 
 

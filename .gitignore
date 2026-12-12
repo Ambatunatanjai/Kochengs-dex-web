@@ -17,12 +17,17 @@ venv/
 
 # Database & runtime
 database/bot-projects/
+database/rdp-storage/
 *.sqlite3
 *.sqlite3-wal
 *.sqlite3-shm
 database/*.sqlite3*
 logs/
 *.log
+
+# Local tooling artifacts (not part of the deployed app)
+uv.lock
+graphify-out/
 
 # Editor / OS
 .vscode/

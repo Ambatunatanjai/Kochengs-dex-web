@@ -67,25 +67,25 @@ Azure Portal) didokumentasikan di `deploy/frp/README.md`.
   dibanned atau batas rantai restart tercapai). STOP manual mematikan
   auto-run sesi tersebut.
 - **Simpan Data RDP** (persistent storage): data kerja di
-  `C:\KochengsdexData`, Desktop, dan Documents disimpan ke folder
-  `persistent-data/` pada repository GitHub milik pengguna sendiri —
-  di-restore sebelum sesi siap dan di-snapshot berkala selama sesi berjalan,
-  sehingga tetap tersedia pada sesi/IP Tailscale berikutnya. Toggle
-  aktif/nonaktif tidak menghapus data lama; tombol **Reset Data RDP**
-  menghapusnya permanen setelah konfirmasi (hanya milik pengguna yang
+  `C:\KochengsdexData`, Desktop, Documents, Downloads, Pictures, Music, dan
+  Videos disimpan sebagai satu arsip zip di storage panel Kochengsdex —
+  bukan di repository GitHub. Arsip di-restore sebelum sesi siap dan
+  diunggah berkala selama sesi berjalan, sehingga tetap tersedia pada
+  sesi/IP berikutnya tanpa pernah masuk commit. Toggle aktif/nonaktif tidak
+  menghapus data lama; tombol **Reset Data RDP** menghapus arsip dan
+  backup-nya secara permanen setelah konfirmasi (hanya milik pengguna yang
   bersangkutan, dan hanya saat tidak ada sesi aktif).
 - Halaman terpisah per fungsi: **Dashboard** (ringkasan status RDP, resource
   runner aktual CPU/RAM/disk dari snapshot runner, ukuran penyimpanan &
-  repository yang diperbarui berkala scheduler dari GitHub API),
-  **RDP** (info koneksi, dropdown durasi, auto-run, persistent storage),
-  **Kontrol RDP** (Start/Stop/Restart), **Activity Log** (timeline aktivitas
-  dengan filter tingkat/sumber/pencarian), **Backup** (arsip zip
-  `persistent-data/` di folder `backups/` repository pengguna: buat,
-  pulihkan, hapus — hanya saat tidak ada sesi aktif), Live Monitor,
-  Repository, dan Pengaturan. Auto-backup berkala di backend dapat dipilih
-  preset 5 menit–24 jam atau custom 1–10080 menit (tersimpan per pengguna,
-  status kegagalan terakhir ditampilkan). Seluruh waktu yang ditampilkan
-  memakai WIB (Asia/Jakarta); timestamp di database tetap UTC.
+  repository yang diperbarui berkala scheduler), **RDP** (info koneksi,
+  dropdown durasi, auto-run, persistent storage), **Kontrol RDP**
+  (Start/Stop/Restart), **Activity Log** (timeline aktivitas dengan filter
+  tingkat/sumber/pencarian), **Backup** (salinan arsip zip persistent-data
+  di storage panel: buat, pulihkan, hapus — hanya saat tidak ada sesi aktif),
+  Live Monitor, Repository, dan Pengaturan. Auto-backup berkala di backend
+  dapat dipilih preset 5 menit–24 jam atau custom 1–10080 menit (tersimpan
+  per pengguna, status kegagalan terakhir ditampilkan). Seluruh waktu yang
+  ditampilkan memakai WIB (Asia/Jakarta); timestamp di database tetap UTC.
 - Tombol salin IP/username/password dan panduan koneksi RDP.
 - Satu sesi aktif per pengguna, dijaga oleh partial unique index di database.
 - Template proyek RDP dapat disinkronkan ulang tanpa menimpa `connection.json`
@@ -239,10 +239,10 @@ Semua endpoint JSON memerlukan sesi login. Method non-GET memerlukan header
 | POST | `/api/restart` | stop terkonfirmasi lalu start baru (pilihan sesi sebelumnya dipertahankan bila body kosong) |
 | POST | `/api/auto-run` | aktif/nonaktifkan auto-run sesi terakhir (hanya sesi 6 jam) |
 | POST | `/api/rdp/preferences` | simpan preferensi durasi/auto-run halaman RDP untuk START berikutnya |
-| GET/POST | `/api/backups`, `/api/backups/create`, `/api/backups/restore`, `/api/backups/delete` | kelola arsip backup persistent-data (zip di `backups/`) |
+| GET/POST | `/api/backups`, `/api/backups/create`, `/api/backups/restore`, `/api/backups/delete` | kelola salinan arsip backup persistent-data di storage panel |
 | POST | `/api/backups/preferences` | auto-backup backend: preset menit 5–1440 atau custom 1–10080 menit |
 | GET | `/api/activity?level=&source=&q=` | activity log milik pengguna dengan filter |
-| GET/POST | `/api/persistent` | status / aktif-nonaktifkan persistent storage (?refresh=1 hitung ulang ukuran dari repository) |
+| GET/POST | `/api/persistent` | status / aktif-nonaktifkan persistent storage (`?refresh=1` hitung ulang ukuran dari arsip panel) |
 | POST | `/api/persistent/reset` | hapus permanen persistent data milik pengguna (body `{confirm: true}`) |
 | POST | `/api/repository/sync` | unggah ulang file proyek |
 | POST | `/api/auth/revoke-sessions` | logout semua sesi login lain |
@@ -287,13 +287,14 @@ diketahui.
 - Provisioning berjalan di background thread. Jika proses web dimatikan saat
   provisioning, sesi yang tertinggal akan ditandai gagal setelah 20 menit.
 - Panel tidak menyimpan atau menampilkan password setelah sesi tidak aktif.
-- Persistent storage memakai repository GitHub pengguna sebagai media simpan
-  (runner GitHub-hosted tidak memiliki disk persisten). Snapshot dilakukan
-  berkala (default tiap 5 menit) dan sekali lagi saat loop sesi berakhir
-  wajar; penghentian mendadak (cancel/timeout job) dapat membatalkan snapshot
-  terakhir, sehingga perubahan setelah snapshot berkala terakhir dapat hilang.
-  Batas default 100 MB per pengguna (file >25 MB dilewati). Repository publik
-  berarti data tersebut ikut terbaca publik — gunakan repository privat.
+- Persistent storage menyimpan arsip zip di storage server panel (runner
+  GitHub-hosted tidak memiliki disk persisten), bukan di repository GitHub.
+  Snapshot dilakukan berkala (default tiap 5 menit) dan sekali lagi saat loop
+  sesi berakhir wajar; penghentian mendadak (cancel/timeout job) dapat
+  membatalkan snapshot terakhir, sehingga perubahan setelah snapshot berkala
+  terakhir dapat hilang. Batas default 100 MB per pengguna (file di atas
+  50 MB dilewati). Data pribadi, session bot, database, dan `.env` tetap di
+  storage panel dan tidak pernah masuk commit.
 - Durasi 6 jam dibatasi timeout job GitHub (360 menit sejak job mulai),
   termasuk waktu setup runner; masa aktif penuh dihitung sejak RDP siap
   dengan batas keras tersebut.
@@ -301,9 +302,9 @@ diketahui.
   yang ditulis runner ke `metrics.json` di repository (dan `connection.json`
   saat sesi siap). Di luar sesi aktif Dashboard menampilkan kapasitas
   standar runner windows-latest dan pemakaian "—", bukan angka karangan.
-  Ukuran storage/repository adalah cache yang diperbarui scheduler dari
-  GitHub API (`STORAGE_CACHE_REFRESH_MINUTES`, default 10 menit); bila
-  pembacaan gagal, nilai terakhir beserta waktu pemeriksaannya dipertahankan.
+  Ukuran persistent adalah cache arsip panel dan ukuran repository adalah
+  cache dari GitHub API (`STORAGE_CACHE_REFRESH_MINUTES`, default 10 menit);
+  bila pembacaan gagal, nilai terakhir beserta waktu pemeriksaannya dipertahankan.
 
 ## Lisensi dan atribusi
 

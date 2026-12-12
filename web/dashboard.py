@@ -188,7 +188,7 @@ def activity_page():
 @bp.get("/backup")
 @security.login_required
 def backup_page():
-    """Halaman Backup: daftar arsip backup persistent-data di repository."""
+    """Halaman Backup: daftar salinan arsip persistent-data di storage panel."""
     error = None
     listing: dict[str, Any] = {"backups": [], "total_backups": 0, "total_bytes": 0, "session_active": False}
     try:
@@ -484,7 +484,7 @@ def _native_backup_action(action: str):
         elif action == "restore":
             result = backup_service.restore_backup(g.user["id"], request.form.get("name", ""))
             flash(
-                f"Backup {result['name']} dipulihkan ke persistent-data/ ({result['restored_files']} file).",
+                f"Backup {result['name']} dipulihkan ke storage panel ({result['restored_files']} file).",
                 "success",
             )
         else:

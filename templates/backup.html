@@ -7,7 +7,7 @@
   <div>
     <span class="eyebrow"><span class="dot"></span> Backup</span>
     <h1>Backup data RDP</h1>
-    <p class="page-sub">Arsip zip dari data RDP tersimpan (<span class="mono">persistent-data/</span>) di repository GitHub Anda sendiri. Restore mengekstrak arsip kembali ke folder tersebut untuk dipakai sesi berikutnya.</p>
+    <p class="page-sub">Arsip zip dari data RDP tersimpan (<span class="mono">persistent-data/</span>) di storage panel Kochengsdex, bukan di repository GitHub. Restore menyalin arsip kembali sebagai data aktif untuk dipakai sesi berikutnya.</p>
   </div>
 </div>
 
@@ -19,7 +19,7 @@
   <article class="card resource-card">
     <span class="card-kicker">Backup Terakhir</span>
     <h2 class="backup-summary-value">{{ latest_backup_at|human_dt if latest_backup_at else 'Belum ada' }}</h2>
-    <p class="inline-hint">Waktu backup terbaru yang tersimpan di repository Anda.</p>
+    <p class="inline-hint">Waktu backup terbaru yang tersimpan di storage panel.</p>
   </article>
   <article class="card resource-card">
     <span class="card-kicker">Ukuran Data Tersimpan</span>
@@ -43,7 +43,7 @@
   </div>
   <p class="control-note">
     Tekan satu tombol untuk membuat salinan seluruh file RDP yang tersimpan. Data yang dicadangkan adalah file asli
-    di repository Anda saat ini juga — bukan sekadar nama file. Pembuatan, pemulihan, dan penghapusan dinonaktifkan
+    di storage panel saat ini juga - bukan sekadar nama file. Pembuatan, pemulihan, dan penghapusan dinonaktifkan
     saat sesi RDP aktif agar hasil salinan konsisten.
   </p>
   <form method="post" action="{{ url_for('dashboard.backup_create_native') }}" data-backup-create-form>
@@ -157,7 +157,7 @@
     <a class="btn btn-primary" href="{{ url_for('dashboard.rdp_page') }}">Buka halaman RDP</a>
   </div>
   {% endif %}
-  <p class="inline-hint">Pemulihan menimpa file sejenis di <span class="mono">persistent-data/</span> dengan isi arsip; file lain di folder tersebut dibiarkan. Data hasil restore dipakai pada sesi RDP berikutnya bila penyimpanan data aktif.</p>
+  <p class="inline-hint">Pemulihan menimpa arsip aktif di storage panel dengan isi backup; file lain di arsip tersebut dibiarkan. Data hasil restore dipakai pada sesi RDP berikutnya bila penyimpanan data aktif.</p>
 </section>
 
 <script src="{{ url_for('static', filename='js/backup.js', v=asset_version) }}" defer></script>

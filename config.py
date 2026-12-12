@@ -132,12 +132,14 @@ class Config:
     AUTO_RUN_MAX_RESTARTS = env_int("AUTO_RUN_MAX_RESTARTS", 24)
 
     # --- Persistent RDP storage -------------------------------------------
-    # Runner GitHub ephemeral tidak memiliki disk persisten; data kerja
-    # disimpan sebagai file di folder persistent-data/ pada repository
-    # milik pengguna sendiri (di-restore sebelum sesi siap, di-snapshot
-    # berkala selama sesi berjalan).
+    # Runner GitHub ephemeral tidak memiliki disk persisten. Data kerja
+    # disimpan sebagai SATU arsip zip di storage lokal panel (bukan di Git)
+    # lalu diunduh/diunggah runner lewat API agent yang terautentikasi.
+    # Ini mencegah data pribadi/session/secret ikut ter-commit dan ditolak
+    # GitHub push protection.
     PERSISTENT_DIR = "persistent-data"
     PERSISTENT_MAX_MB = env_int("PERSISTENT_MAX_MB", 100)
+    RDP_STORAGE_MAX_FILES = env_int("RDP_STORAGE_MAX_FILES", 5000)
 
     # --- Bot Manager & Kocheng Runner ---------------------------------------
     # Panel harus dapat dijangkau runner dari internet (HTTPS/WSS publik).
@@ -154,7 +156,17 @@ class Config:
         BASE_DIR / "database" / "bot-projects"
     )
     BOT_STORAGE_QUOTA_MB = env_int("BOT_STORAGE_QUOTA_MB", 500)
+    # Arsip persistent RDP per pengguna (zip) dan salinan backup-nya.
+    # Default berada di samping BOT_STORAGE_ROOT agar tetap di volume data
+    # yang sama (di produksi: /var/lib/kochengsdex/rdp-storage).
+    RDP_STORAGE_ROOT = os.getenv("RDP_STORAGE_ROOT", "").strip() or str(Path(BOT_STORAGE_ROOT).parent / "rdp-storage")
     PERSISTENT_SYNC_MINUTES = env_int("PERSISTENT_SYNC_MINUTES", 5)
+
+    # Unggahan arsip persistent (zip) bisa lebih besar dari batas upload
+    # project bot. Batas global dinaikkan agar endpoint agent menerima
+    # arsip hingga PERSISTENT_MAX_MB + overhead; validasi per-endpoint
+    # tetap dilakukan setelah ukuran aktual diketahui.
+    MAX_CONTENT_LENGTH = max(BOT_UPLOAD_MAX_BYTES, PERSISTENT_MAX_MB * 1024 * 1024) + 8 * 1024 * 1024
 
     # --- Resource runner & cache storage -----------------------------------
     # Kapasitas standar runner windows-latest GitHub-hosted hanya dipakai
@@ -164,15 +176,15 @@ class Config:
     RUNNER_STANDARD_RAM_BYTES = 16 * 1024 * 1024 * 1024
     RUNNER_STANDARD_DISK_BYTES = 14 * 1024 * 1024 * 1024
     RUNNER_METRICS_FILE = "metrics.json"
-    # Scheduler backend memperbarui cache ukuran persistent (GitHub tree)
+    # Scheduler backend memperbarui cache ukuran persistent (arsip panel)
     # dan ukuran repository (GitHub API) per pengguna paling sering tiap
     # ini; kegagalan membaca mempertahankan nilai terakhir + timestamp lama.
     STORAGE_CACHE_REFRESH_MINUTES = env_int("STORAGE_CACHE_REFRESH_MINUTES", 10)
     STORAGE_CACHE_REFRESH_BATCH = env_int("STORAGE_CACHE_REFRESH_BATCH", 3)
 
     # --- Backup persistent data ---------------------------------------------
-    # Backup adalah arsip zip seluruh persistent-data/ yang dibuat panel
-    # dan disimpan di folder backups/ pada repository milik pengguna.
+    # Backup adalah salinan arsip zip persistent-data yang dibuat panel
+    # dan disimpan di storage server (bukan repository Git).
     BACKUP_DIR = "backups"
     BACKUP_HARD_MAX_BYTES = 500 * 1024 * 1024
     BACKUP_MAX_FILES = 2000
@@ -211,7 +223,7 @@ class Config:
     # marker versi lebih lama otomatis diunggah ulang pada START/sync
     # berikutnya agar perbaikan setup.ps1/workflow benar-benar sampai ke
     # runner pengguna lama (tanpa menimpa connection.json sesi berjalan).
-    RDP_TEMPLATE_VERSION = 11
+    RDP_TEMPLATE_VERSION = 12
 
     # Zona waktu tampilan seluruh aplikasi (WIB). Timestamp di database dan
     # perhitungan scheduler tetap UTC absolut; konversi ke zona ini hanya

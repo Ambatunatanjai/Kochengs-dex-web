@@ -375,7 +375,7 @@
     try {
       const data = await api("/api/persistent?refresh=1");
       syncPersistent(data.persistent);
-      toast("Ukuran data tersimpan diperbarui dari repository.", "success");
+      toast("Ukuran data tersimpan diperbarui dari storage panel.", "success");
     } catch (error) {
       toast(error.message || "Ukuran data tersimpan gagal diperbarui.", "error");
     } finally {
@@ -388,7 +388,7 @@
     const confirmed = await confirmAction({
       title: "Reset data RDP tersimpan?",
       message:
-        "Seluruh file di persistent-data/ pada repository Anda akan dihapus secara permanen dan tidak dapat dikembalikan. Data pengguna lain tidak terpengaruh.",
+        "Seluruh arsip di storage panel milik Anda akan dihapus secara permanen dan tidak dapat dikembalikan. Data pengguna lain tidak terpengaruh.",
       accept: "Ya, reset permanen",
       danger: true,
     });

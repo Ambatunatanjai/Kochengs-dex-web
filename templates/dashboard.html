@@ -140,7 +140,7 @@
       <div><dt>Repository diperbarui</dt><dd data-repo-checked>{{ resources.repository.size_checked_at|human_dt if resources.repository.size_checked_at else '—' }}</dd></div>
     </dl>
     <div class="resource-bar" aria-hidden="true"><span data-storage-bar style="width: {{ resources.persistent.used_percent or 0 }}%"></span></div>
-    <p class="inline-hint">Ukuran dibaca berkala oleh scheduler backend dari repository GitHub Anda (bukan angka statis). Bila pembacaan gagal, nilai terakhir beserta waktu pemeriksaannya tetap ditampilkan apa adanya.</p>
+    <p class="inline-hint">Ukuran data dibaca berkala oleh scheduler backend dari arsip di storage panel; ukuran repository tetap dibaca dari GitHub. Bila pembacaan gagal, nilai terakhir beserta waktu pemeriksaannya tetap ditampilkan apa adanya.</p>
   </article>
 
   <article class="card">

@@ -139,7 +139,7 @@
     event.preventDefault();
     const confirmed = await confirmAction({
       title: "Pulihkan backup?",
-      message: `Isi arsip ${name} akan menimpa file sejenis di persistent-data/ pada repository Anda. File lain di folder itu dibiarkan. Lanjutkan?`,
+      message: `Isi arsip ${name} akan menggantikan data aktif di storage panel. Lanjutkan?`,
       accept: "Ya, pulihkan",
       danger: false,
     });
@@ -161,7 +161,7 @@
     event.preventDefault();
     const confirmed = await confirmAction({
       title: "Hapus backup permanen?",
-      message: `Arsip ${name} akan dihapus permanen dari repository Anda dan tidak dapat dikembalikan.`,
+      message: `Arsip ${name} akan dihapus permanen dari storage panel dan tidak dapat dikembalikan.`,
       accept: "Ya, hapus permanen",
       danger: true,
     });
